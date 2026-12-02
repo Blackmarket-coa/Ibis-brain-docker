@@ -89,9 +89,9 @@ class Ledger:
             self.db.execute("BEGIN IMMEDIATE")
             task, facts, fingerprint = self.snapshot()
             old = self.db.execute("SELECT * FROM owner_review_attempts WHERE task_id=?", (task["id"],)).fetchone()
-            if task["status"] == "completed":
+            if task["status"] in ("completed", "awaiting_review"):
                 report = self.db.execute("SELECT report,evidence_path FROM owner_reports WHERE task_id=?", (task["id"],)).fetchone()
-                if (not old or old["state"] != "completed" or not report
+                if (not old or old["state"] != task["status"] or not report
                         or sha(report["report"].encode()) != old["report_sha"]
                         or sha(Path(report["evidence_path"]).read_bytes()) != old["receipt_sha"]):
                     raise ValueError("Completed task has an unverified receipt")
@@ -127,7 +127,7 @@ class Ledger:
             self.db.execute("UPDATE owner_review_attempts SET lease_until=? WHERE task_id=?",
                             (self.clock() + ttl, task_id))
 
-    def finish(self, task_id, token, report, path, completed=True):
+    def finish(self, task_id, token, report, path, completed=True, *, status=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             attempt = self.owned(task_id, token)
@@ -137,7 +137,9 @@ class Ledger:
             old = self.db.execute("SELECT report FROM owner_reports WHERE task_id=?", (task_id,)).fetchone()
             if old and sha(old["report"].encode()) != attempt["report_sha"]:
                 raise ValueError("A different report was saved; review required")
-            status = "completed" if completed else "blocked"
+            status = status or ("completed" if completed else "blocked")
+            if status not in ("completed", "blocked", "awaiting_review"):
+                raise ValueError("Unsupported submission state")
             self.db.execute("""INSERT INTO owner_reports(task_id,report,evidence_path) VALUES(?,?,?)
                 ON CONFLICT(task_id) DO UPDATE SET report=excluded.report,evidence_path=excluded.evidence_path""",
                 (task_id, report, str(path)))
