@@ -44,6 +44,7 @@ RUN mkdir -p /receipts /state/serena /state/uv /state/npm \
     && npm list --prefix /state/serena/language_servers/static/TypeScriptLanguageServer/ts-lsp \
         --all --json > /receipts/typescript-packages.json \
     && cp -a /state /opt/serena-seed \
+    && chmod -R a+rX /opt/serena-seed /receipts /input /opt/serena \
     && rm -rf /state && mkdir /state
 
 # No server, exposed port or image healthcheck. The trusted launcher supplies
