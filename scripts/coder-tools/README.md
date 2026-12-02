@@ -1,0 +1,42 @@
+# Coder tool foundation — CODER-42
+
+The owner requested stronger capabilities before expanded unattended repository work. CODER-41 verified both coding pause files; the private writer returned authenticated HTTP 200 and anonymous HTTP 401, and the ledger could read four tasks and four saved reports. The writer, ledger and report-reader containers have inherited image health checks reporting unhealthy. The report reader's own endpoint remains unverified. This installer does not recreate those services or change their health checks.
+
+This stage supplies three pinned tools in a dedicated AI directory, outside application dependencies:
+
+| Tool | Identity | First acceptance |
+| --- | --- | --- |
+| ripgrep | 16.0.0 Linux x86-64 musl archive, SHA-256 `54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0` | Find the permitted source fixture and exclude a matching documentation fixture. |
+| Gitleaks | 8.30.1 Linux x86-64 archive, SHA-256 `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb` | Accept a clean fixture, detect a deterministic fake secret using a trusted added rule, and confirm redaction in JSON/stdout/stderr. This does not measure all built-in rules' coverage. |
+| Promptfoo | 0.126.0 official image, OCI index `sha256:e8b7d4e72b78e6b1d7903a22715f624d2cd2d08be06a69e5b2b64a3b0929bc66` | Offline Echo provider: accept the correct request argument and reject three incorrect shapes/values. No model is called or graded. |
+
+The official OCI index and the binary archive digests were retrieved from the publishers on December 2, 2026. The index includes an amd64 manifest `sha256:26def11a11832e9c22c64a792d0668a73f35dbad1568cd3c5a1b7cda5501b376`. Pinning records publisher artifact identity; it is not a claim that the artifacts are free of vulnerabilities. Retain tool licenses and the complete image identity. The runtime and transitive dependencies remain in the immutable selected image.
+
+## Install
+
+From a verified checkout of the reviewed Ibis commit:
+
+```bash
+python3 -B -m unittest discover -s scripts/coder-tools -p 'test_*.py' -v
+python3 -u scripts/coder-tools/install_foundation.py --base "$HOME/llm-benchmark.r4fQz399"
+```
+
+No sudo or host-wide pip/npm installation is used. Installation requires the existing `owner-task-dispatch/PAUSED` and `fbm-coder-19/PAUSED` flags. It retains the 40 GiB root reserve, downloads and verifies the small binary archives, and pulls the selected Promptfoo image. It creates no persistent service, publishes no port, passes no credentials, mounts no real repository, and changes no owner task. Download logs remain in the evidence directory. If a pull fails, partial image layers may remain; no automatic Docker cleanup is performed.
+
+Each fixture job is a temporary unprivileged container with network disabled, read-only root, dropped capabilities, bounded CPU/memory/processes and dedicated fixture/output mounts. Binary tests reuse the already-pinned Node image. Promptfoo's server is never launched; the official image is used only for its CLI, with its inherited server health check disabled for these temporary jobs. Telemetry/update/sharing options are disabled and network isolation blocks outbound requests.
+
+After all checks pass, `coder-tools/foundation-current.txt` points to the evidence directory. Its `manifest.json` records downloads, image IDs and output hashes with `models_evaluated=false`, `connected_to_coding_worker=false` and `automatic_coding_enabled=false`. An unsuccessful run never updates that pointer.
+
+## Remaining readiness work
+
+Eight local guard/validator tests passed. The actual pinned ripgrep and Gitleaks binaries passed their fixtures locally. The actual Promptfoo 0.126.0 CLI, installed in an isolated local prefix with lifecycle scripts disabled, accepted the valid fixture and rejected all three incorrect fixtures with exit code 100. The selected Docker image and container fixture checks still require the Fedora run; this preparation did not run Docker locally.
+
+Tool startup and fixture tests are not coder qualification. Next qualify Serena and the needed language servers in a separate environment, versioned document/code retrieval, redacted dependency/static checks, and actual Qwen behavior on difficult held-out tasks. Connect approved tools to the trusted harness and verify they are invoked correctly. Independent repository tests and review remain required. Keep coding paused until the selected capability improvements, failure recovery and protected-content boundary tests pass. Aider/OpenHands, embedding/reranking, DSPy and alternative orchestration remain separate evaluations rather than automatic additions to this stage.
+
+Primary sources:
+
+- https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0
+- https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1
+- https://github.com/promptfoo/promptfoo/blob/0.126.0/Dockerfile
+- https://www.promptfoo.dev/docs/providers/echo/
+- https://www.promptfoo.dev/docs/usage/command-line/
