@@ -171,7 +171,7 @@ def main():
             image_tag = "bmc-serena-qualification:" + work.name.replace(".", "-")
             buildx = sp.run(["docker", "buildx", "version"], capture_output=True, timeout=20).returncode == 0
             builder = ["docker", "buildx", "build", "--load", "--progress=plain"] if buildx else ["docker", "build"]
-            watch([*builder, "--pull=false", "--label", LABEL,
+            watch([*builder, "--platform=linux/amd64", "--pull=false", "--label", LABEL,
                    "--memory=4g", "--memory-swap=4g", "--cpu-period=100000", "--cpu-quota=200000",
                    "--iidfile", str(work / "image-id.txt"), "-t", image_tag,
                    "-f", str(context / "Dockerfile.serena"), str(context)],
