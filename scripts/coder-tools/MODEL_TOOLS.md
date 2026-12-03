@@ -1,5 +1,7 @@
 # Actual Qwen native navigation evaluation — CODER-44
 
+**Fedora result:** CODER-44 passed all four cases using corrected Ibis commit `35d7b6edb20974bc9b76a2dbadce638e0c2cf6aa`. Manifest: `/home/blackmarket/llm-benchmark.r4fQz399/coder-tools/model-tools.qk_j7tk5/manifest.json`. Thirty harness checks passed, followed by actual native function/body/caller and missing-symbol retrieval for both Python and TypeScript. The first attempt below is retained as diagnostic history. Coding remains paused. Next: [source-version and secret-gate qualification](SOURCE_GATE.md).
+
 CODER-43 passed on Fedora. Its manifest is `/home/blackmarket/llm-benchmark.r4fQz399/coder-tools/serena.3a16g2_c/manifest.json`; cold and restarted Python/TypeScript navigation and isolation checks passed. The qualified image is reused without a rebuild. Coding remains paused.
 
 This experiment asks the actual verified Qwen3-Coder-30B-A3B-Instruct Q8_0 model to use `get_symbols_overview`, `find_symbol` and `find_referencing_symbols` through native function schemas. It uses the pinned llama.cpp engine with Jinja tool template support. There is no textual/XML tool-call fallback.

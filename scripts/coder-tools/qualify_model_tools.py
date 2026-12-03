@@ -79,10 +79,12 @@ def verify_isolation(info, *, image, network, memory, cpus, mounts, uid):
 
 
 class Session:
-    def __init__(self, base, work):
+    def __init__(self, base, work, owner="coder-model-tools-44"):
         self.base, self.work, self.owned = base, work, []
-        self.label = "bmc.owner=coder-model-tools-44"
-        self.prefix = "bmc-coder-tools-44-" + work.name.split(".")[-1]
+        self.owner = owner
+        self.label = "bmc.owner=" + owner
+        prefix = "bmc-coder-tools-44" if owner == "coder-model-tools-44" else "bmc-" + owner
+        self.prefix = prefix + "-" + work.name.split(".")[-1]
         self.started = time.monotonic()
 
     def guard(self):
@@ -157,7 +159,7 @@ class Session:
         for identifier in reversed(self.owned):
             try:
                 info = json.loads(docker("inspect", identifier))[0]
-                if info["Config"].get("Labels", {}).get("bmc.owner") != "coder-model-tools-44":
+                if info["Config"].get("Labels", {}).get("bmc.owner") != self.owner:
                     raise ValueError("Container ownership changed")
                 (self.work / (info["Name"].strip("/") + "-state.json")).write_text(json.dumps(info["State"]))
                 log = sp.run(["docker", "logs", "--tail", "150", identifier], capture_output=True, timeout=20)
