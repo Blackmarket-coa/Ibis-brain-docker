@@ -86,9 +86,12 @@ class Session:
         prefix = "bmc-coder-tools-44" if owner == "coder-model-tools-44" else "bmc-" + owner
         self.prefix = prefix + "-" + work.name.split(".")[-1]
         self.started = time.monotonic()
+        self.source_guard = None
 
     def guard(self):
         foundation.guard(self.base)
+        if self.source_guard is not None:
+            self.source_guard()
         if time.monotonic() - self.started > 2700:
             raise TimeoutError("Evaluation exceeded 45 minutes; no acceptance receipt")
 
@@ -172,7 +175,7 @@ class Session:
             raise ValueError("Evaluation container cleanup was not verified")
 
 
-def evaluate_case(session, client, navigator, language, missing, directory):
+def evaluate_case(session, client, navigator, language, missing, directory, source_authority=None):
     pricing, _ = navigation.probe.SOURCES[language]
     target = "BMC_symbol_that_does_not_exist" if missing else "shipping_fee"
     messages = [{"role": "system", "content": "Use the supplied read-only tools to inspect the approved source. "
@@ -185,10 +188,14 @@ def evaluate_case(session, client, navigator, language, missing, directory):
         "Copy a present symbol's body exactly from tool evidence."},
         {"role": "user", "content": f"Inspect {target} in {pricing}. Return its exact body and cross-file callers, "
          "or establish that it is absent. Do not assume that it exists."}]
+    if source_authority is not None:
+        messages[0]["content"] += (" Also call search_source with query equal to the exact target symbol name "
+            "from the user request. Its result must come from the approved secret-scanned revision. "
+            "Use the same final JSON fields already specified; do not add revision or citation fields to that final JSON.")
     history, used_ids = [], set()
-    for turn in range(5):
+    for turn in range(6 if source_authority is not None else 5):
         session.guard()
-        packet = {"model": "Qwen-Coder-Tools", "messages": messages, "tools": navigation.tools(),
+        packet = {"model": "Qwen-Coder-Tools", "messages": messages, "tools": navigation.tools(source_authority is not None),
                   "tool_choice": "auto", "temperature": 0, "seed": 1, "max_tokens": 768, "stream": False}
         request = directory / f"request-{turn}.json"
         response = directory / f"response-{turn}.json"
@@ -197,6 +204,7 @@ def evaluate_case(session, client, navigator, language, missing, directory):
             raise ValueError("Evaluation context budget exceeded")
         print(f"Qwen: {language} {'missing' if missing else 'present'} symbol, turn {turn+1}", flush=True)
         with request.open("rb") as inp, response.open("wb") as out, (directory / f"http-{turn}.log").open("wb") as err:
+            session.guard()
             process = sp.Popen(["docker", "exec", "-i", client, "node", "-e", HTTP, "post"], stdin=inp, stdout=out, stderr=err)
             try:
                 session.wait(process, 620)
@@ -205,23 +213,32 @@ def evaluate_case(session, client, navigator, language, missing, directory):
                     process.kill(); process.wait(timeout=10)
         if response.stat().st_size > 2*1024**2:
             raise ValueError("Oversized model response")
+        session.guard()
         data = json.loads(response.read_text())
         if len(data.get("choices", [])) != 1:
             raise ValueError("Expected one model choice")
         choice = data["choices"][0]
         if not choice.get("message", {}).get("tool_calls"):
             answer = navigation.verify_answer(choice, history, language, missing)
+            if source_authority is not None:
+                source_authority.verify_history(history, language, target, missing)
             return {"language": language, "missing": missing, "answer": answer, "tool_history": history,
                     "usage": data.get("usage"), "timings": data.get("timings")}
-        calls = navigation.tool_calls(choice, language)
+        calls = navigation.tool_calls(choice, language, source_authority is not None)
         messages.append(choice["message"])
         for identifier, tool, args in calls:
             if identifier in used_ids or len(history) >= 8:
                 raise ValueError("Repeated tool call ID or excessive calls")
             used_ids.add(identifier)
-            result = session.send(navigator, {"id": identifier, "tool": tool, "args": args})
+            if tool=="search_source" and source_authority is not None:
+                if args["query"]!=target:
+                    raise ValueError("Source query differs from the requested exact symbol")
+                result={"id":identifier,"result":source_authority.retrieve(language,args["query"])}
+            else:
+                result = session.send(navigator, {"id": identifier, "tool": tool, "args": args})
             if set(result) != {"id", "result"} or result["id"] != identifier:
                 raise ValueError("Tool response does not match its native call")
+            session.guard()
             history.append({"id": identifier, "tool": tool, "args": args, "result": result["result"]})
             (directory / "tool-history.json").write_text(json.dumps(history, indent=2))
             messages.append({"role": "tool", "tool_call_id": identifier, "content": json.dumps(result["result"])})
@@ -232,19 +249,28 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", type=Path, required=True)
-    base = parser.parse_args().base.resolve(strict=True)
+    parser.add_argument("--source-gate-receipt",type=Path)
+    options=parser.parse_args()
+    base = options.base.resolve(strict=True)
+    phase=46 if options.source_gate_receipt is not None else 44
     foundation.guard(base)
     qualified, manifest = qualified_environment(base)
     with (base / "fbm-coder-19/worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        work = Path(tempfile.mkdtemp(prefix="model-tools.", dir=base / "coder-tools"))
-        session = Session(base, work)
-        print("=== CODER-44: actual Qwen/Serena native tool evaluation ===", flush=True)
+        work = Path(tempfile.mkdtemp(prefix="gated-model-tools." if phase==46 else "model-tools.", dir=base / "coder-tools"))
+        session = Session(base, work,owner="coder-gated-model-46" if phase==46 else "coder-model-tools-44")
+        authority=None
+        print(f"=== CODER-{phase}: actual Qwen/Serena native tool evaluation ===", flush=True)
         print("Evidence:", work, flush=True)
         try:
             scripts = Path(__file__).resolve().parent
             for name in ("model_navigation.py", "qualify_model_tools.py", "test_model_tools.py"):
                 (work / name).write_bytes((scripts / name).read_bytes())
+            if phase==46:
+                from gated_navigation import SourceAuthority
+                authority=SourceAuthority(base,work,options.source_gate_receipt)
+                session.source_guard=authority.check
+                print("PASS: source-gate receipt verified; both navigation snapshots secret-scanned",flush=True)
             model = base / "models/Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf"
             print("Checking the existing model digest; no model download", flush=True)
             digest = hashlib.sha256()
@@ -292,11 +318,13 @@ def main():
                         opening = session.reply(navigator)
                         if opening.get("ready") is not True:
                             raise ValueError("Navigation did not establish a ready fixture")
+                        if authority is not None:
+                            authority.verify_navigator(language,opening)
                         (work / language / "opening.json").write_text(json.dumps(opening))
                         for missing in (False, True):
                             directory = work / language / ("missing" if missing else "present")
                             directory.mkdir()
-                            result = evaluate_case(session, client, navigator, language, missing, directory)
+                            result = evaluate_case(session, client, navigator, language, missing, directory,authority)
                             results.append(result)
                             (directory / "result.json").write_text(json.dumps(result, indent=2))
                             print("PASS:", language, "missing" if missing else "present", "native calls and grounded answer", flush=True)
@@ -308,16 +336,21 @@ def main():
                             docker("stop", "-t", "3", runner)
                             navigator.wait(timeout=15)
         finally:
-            session.close()
+            try:
+                session.close()
+            finally:
+                session.source_guard=None
+                if authority is not None:authority.close()
         session.guard()
-        receipt = {"stage": "qwen-serena-native-tool-fixtures", "qualified_serena": str(qualified),
+        receipt = {"stage": "source-gated-qwen-navigation-fixtures" if phase==46 else "qwen-serena-native-tool-fixtures", "qualified_serena": str(qualified),
                 "serena_image": manifest["image"], "engine": ENGINE, "model_sha256": MODEL_SHA,
                 "results": results, "models_evaluated": True, "worker_connected": False,
                 "automatic_coding_enabled": False, "scope": "Four synthetic navigation cases; not difficult coding qualification",
+                "source_gate":authority.receipt() if authority is not None else None,
                 "files": {str(p.relative_to(work)): foundation.sha(p.read_bytes()) for p in work.rglob("*")
                           if p.is_file() and not p.is_symlink() and "state" not in p.relative_to(work).parts}}
         (work / "manifest.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        print("=== CODER-44 PASS: four actual-model native navigation cases verified ===", flush=True)
+        print(f"=== CODER-{phase} PASS: four actual-model native navigation cases verified ===", flush=True)
         print("Manifest:", work / "manifest.json", flush=True)
         print("Coding remains paused. Security integration, retrieval and difficult coding evaluations remain pending.")
 

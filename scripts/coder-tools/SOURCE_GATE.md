@@ -1,5 +1,7 @@
 # Versioned source and secret gate — CODER-45
 
+**Fedora result:** CODER-45 passed with Ibis commit `340d71aaf9b668d345cf1a7b51db6b1747af38e9`, including 41 unit checks and all eight native-tool acceptance groups. Manifest: `/home/blackmarket/llm-benchmark.r4fQz399/coder-tools/source-gate.ene2s761/manifest.json`. Coding remains paused. Next: [connect the gate to actual Qwen navigation](GATED_NAVIGATION.md). Preparation details below are retained as history.
+
 CODER-44 passed actual Qwen native navigation for four present/missing symbol cases on Fedora. Its receipt is `coder-tools/model-tools.qk_j7tk5/manifest.json`. Coding remains paused. This next stage qualifies the source-release gate that must precede future model context or retrieval, using the already-qualified ripgrep 16.0.0 and Gitleaks 8.30.1 binaries. It downloads no model or package and does not run inference.
 
 ## Contract

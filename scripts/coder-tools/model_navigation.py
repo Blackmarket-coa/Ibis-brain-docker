@@ -12,7 +12,7 @@ import serena_probe as probe
 MARKER = "BMC_NAV_RESULT "
 
 
-def tools():
+def tools(include_source_search=False):
     result = []
     for name in sorted(probe.TOOLS):
         properties = {"relative_path": {"type": "string", "description": "Exact approved source filename"}}
@@ -24,6 +24,12 @@ def tools():
                 "find_referencing_symbols": "Find callers of a symbol in approved source files"}[name],
             "parameters": {"type": "object", "properties": properties,
                            "required": list(properties), "additionalProperties": False}}})
+    if include_source_search:
+        result.append({"type":"function","function":{"name":"search_source",
+            "description":"Search the approved, secret-scanned source snapshot for the exact target symbol name; returns revision-bound citations.",
+            "parameters":{"type":"object","properties":{"query":{"type":"string",
+                "description":"Exact target symbol name from the user request, without patterns or extra words"}},
+                "required":["query"],"additionalProperties":False}}})
     return result
 
 
@@ -38,11 +44,11 @@ def arguments(tool, args, language):
     return args
 
 
-def tool_calls(choice, language):
+def tool_calls(choice, language, include_source_search=False):
     message = choice.get("message", {})
     calls = message.get("tool_calls")
     if (choice.get("finish_reason") != "tool_calls" or not isinstance(calls, list)
-            or not 1 <= len(calls) <= 3 or message.get("role") != "assistant"):
+            or not 1 <= len(calls) <= (4 if include_source_search else 3) or message.get("role") != "assistant"):
         raise ValueError("Expected bounded structured native tool calls")
     seen = set()
     result = []
@@ -56,7 +62,13 @@ def tool_calls(choice, language):
         raw = function.get("arguments")
         if not isinstance(raw, str) or len(raw) > 2000:
             raise ValueError("Missing or oversized JSON arguments")
-        args = arguments(function.get("name"), json.loads(raw), language)
+        args = json.loads(raw)
+        if include_source_search and function.get("name")=="search_source":
+            if (not isinstance(args,dict) or set(args)!={"query"} or not isinstance(args["query"],str)
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}",args["query"])):
+                raise ValueError("Expected an exact bounded source query")
+        else:
+            args = arguments(function.get("name"), args, language)
         result.append((identifier, function["name"], args))
     return result
 
