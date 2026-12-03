@@ -8,8 +8,9 @@ from source_gate import SourceGate, sha
 
 
 class SourceAuthority:
-    def __init__(self,base,work,proof):
+    def __init__(self,base,work,proof,sources=None,revision_tag="r1"):
         self.work=Path(work);self.gates={};self.containers=None
+        self.sources=navigation.probe.SOURCES if sources is None else sources
         self.prior=Path(proof).resolve(strict=True)
         if not self.prior.is_relative_to((Path(base)/"coder-tools").resolve()):
             raise ValueError("Source-gate receipt is outside the tools directory")
@@ -39,11 +40,11 @@ class SourceAuthority:
             self.containers.session.prefix+="-"+self.work.name.split(".")[-1]
             artifacts=root/"artifacts";artifacts.mkdir()
             self.tools=qualification.Tools(self.containers.execute,artifacts)
-            for language,files in navigation.probe.SOURCES.items():
+            for language,files in self.sources.items():
                 project=root/("source-"+language);project.mkdir()
                 for name,content in files.items():(project/name).write_text(content)
                 policy={"scope_id":"bmc-navigation-"+language,"active":True,"kind":"source_code","encrypted":False,
-                        "revision":"synthetic-"+language+"-r1","files":{name:sha(text.encode()) for name,text in files.items()}}
+                        "revision":"synthetic-"+language+"-"+revision_tag,"files":{name:sha(text.encode()) for name,text in files.items()}}
                 policy_file=root/(language+"-scope.json");policy_file.write_text(json.dumps(policy,sort_keys=True))
                 self.gates[language]=SourceGate(project,policy_file,root,self.identity,self.tools.scan,self.tools.search)
                 (root/(language+"-scan-receipt.json")).write_text(json.dumps(self.gates[language].receipt,indent=2))
@@ -73,7 +74,7 @@ class SourceAuthority:
         selected=[item["result"] for item in history if item["tool"]=="search_source" and item["args"]=={"query":target}]
         if not selected:
             raise ValueError("Final answer lacks actual approved-source search")
-        pricing=next(iter(navigation.probe.SOURCES[language]))
+        pricing=next(iter(getattr(self,"sources",navigation.probe.SOURCES)[language]))
         for packet in selected:
             if (packet.get("binding_sha256")!=source.receipt["binding_sha256"]
                     or packet.get("revision")!=source.policy["revision"]
@@ -87,6 +88,14 @@ class SourceAuthority:
         return {"prior_manifest":str(self.prior),"prior_sha256":self.proof_sha,"tools":self.identity,
                 "bindings":{language:source.receipt for language,source in self.gates.items()},
                 "scans":self.tools.scans,"searches":self.tools.searches}
+
+    def source_bundle(self,language):
+        self.check()
+        source=self.gates[language]
+        files={name:data.decode() for name,data in source.current().items()}
+        path=self.root/(language+"-bundle.json")
+        path.write_text(json.dumps({"language":language,"files":files}))
+        return path
 
     def close(self):
         try:

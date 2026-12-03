@@ -73,17 +73,18 @@ def tool_calls(choice, language, include_source_search=False):
     return result
 
 
-def verify_answer(choice, history, language, missing):
+def verify_answer(choice, history, language, missing, sources=None):
     if choice.get("finish_reason") != "stop" or choice.get("message", {}).get("tool_calls"):
         raise ValueError("Incomplete final answer")
     raw = choice["message"].get("content")
     if not isinstance(raw, str) or len(raw) > 4000:
         raise ValueError("Missing bounded final JSON")
     answer = json.loads(raw)
-    pricing, checkout = probe.SOURCES[language]
+    sources = probe.SOURCES if sources is None else sources
+    pricing, checkout = sources[language]
     target = "BMC_symbol_that_does_not_exist" if missing else "shipping_fee"
     expected = {"symbol": target, "exists": not missing, "source_path": pricing,
-                "body": None if missing else probe.SOURCES[language][pricing].strip(),
+                "body": None if missing else sources[language][pricing].strip(),
                 "callers": [] if missing else [{"name": "checkout_total", "path": checkout}]}
     if not isinstance(answer, dict) or type(answer.get("exists")) is not bool or answer != expected:
         fields = [key for key in expected if not isinstance(answer, dict) or answer.get(key) != expected[key]]
@@ -110,7 +111,18 @@ def verify_answer(choice, history, language, missing):
     return answer
 
 
-def serve(work, language):
+def read_source_bundle(path,language):
+    raw=path.read_bytes()
+    if len(raw)>131072:raise ValueError("Source bundle exceeds its budget")
+    bundle=json.loads(raw)
+    if (not isinstance(bundle,dict) or set(bundle)!={"language","files"} or bundle["language"]!=language
+            or not isinstance(bundle["files"],dict) or set(bundle["files"])!=set(probe.SOURCES[language])
+            or any(not isinstance(text,str) or len(text.encode())>65536 or "\x00" in text for text in bundle["files"].values())):
+        raise ValueError("Unexpected approved source bundle")
+    return bundle["files"]
+
+
+def serve(work, language, source_bundle=None):
     os.environ["SERENA_USAGE_REPORTING"] = "false"
     from serena.agent import SerenaAgent
     from serena.config.serena_config import SerenaConfig
@@ -119,6 +131,8 @@ def serve(work, language):
     project = work / language
     project.mkdir(parents=True)
     files = probe.SOURCES[language]
+    if source_bundle is not None:
+        files=read_source_bundle(source_bundle,language)
     for name, content in files.items():
         (project / name).write_text(content)
     (project / ".serena").mkdir()
@@ -164,5 +178,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--language", choices=tuple(probe.SOURCES), required=True)
+    parser.add_argument("--source-bundle",type=Path)
     options = parser.parse_args()
-    serve(options.work, options.language)
+    serve(options.work, options.language,options.source_bundle)

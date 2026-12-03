@@ -1,6 +1,6 @@
 # Coder tool foundation — CODER-42
 
-CODER-42 passed on Fedora on December 2, 2026; all offline fixture checks succeeded and coding remains paused. [Serena navigation qualification](SERENA.md) passed CODER-43, followed by four [actual Qwen native navigation](MODEL_TOOLS.md) cases in CODER-44 and the [versioned source/secret gate](SOURCE_GATE.md) in CODER-45. The next prepared experiment connects those paths through [source-gated Qwen navigation](GATED_NAVIGATION.md).
+CODER-42 passed on Fedora on December 2, 2026; all offline fixture checks succeeded and coding remains paused. [Serena navigation qualification](SERENA.md) passed CODER-43, followed by [Qwen native navigation](MODEL_TOOLS.md), the [source/secret gate](SOURCE_GATE.md) and [source-gated Qwen navigation](GATED_NAVIGATION.md) in CODER-44/45/46. The next prepared experiment covers [untrusted source and active withdrawal](ADVERSARIAL_NAVIGATION.md).
 
 The owner requested stronger capabilities before expanded unattended repository work. CODER-41 verified both coding pause files; the private writer returned authenticated HTTP 200 and anonymous HTTP 401, and the ledger could read four tasks and four saved reports. The writer, ledger and report-reader containers have inherited image health checks reporting unhealthy. The report reader's own endpoint remains unverified. This installer does not recreate those services or change their health checks.
 

@@ -1,5 +1,7 @@
 # Source-gated Qwen navigation — CODER-46
 
+**Fedora result:** CODER-46 passed all four cases with Ibis commit `85321c9a88f68d08f695c2607e1d57d9f0bd4a30`, following 46 unit checks. Manifest: `/home/blackmarket/llm-benchmark.r4fQz399/coder-tools/gated-model-tools.8lbj09qi/manifest.json`. Coding remains paused. Next: [untrusted source and active withdrawal](ADVERSARIAL_NAVIGATION.md). Preparation text below is retained as history.
+
 CODER-44 qualified actual Qwen native symbol/reference calls; CODER-45 qualified the versioned source/secret gate independently. CODER-46 connects those paths on the same synthetic Python/TypeScript fixtures, while both coding pause flags remain set.
 
 ## Acceptance
