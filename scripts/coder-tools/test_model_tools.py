@@ -100,7 +100,8 @@ class TransportTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             session=runner.Session(Path(directory),Path(directory))
             session.owned=["some-container"]
-            with patch.object(runner,"docker",return_value=json.dumps([{"Config":{"Labels":{"bmc.owner":"another-worker"}}}])) as docker:
+            with patch.object(runner,"docker",return_value=json.dumps([{"Config":{"Labels":{"bmc.owner":"another-worker"}}}])) as docker, \
+                    patch("builtins.print"):
                 with self.assertRaisesRegex(ValueError,"cleanup"):
                     session.close()
                 self.assertEqual(docker.call_count,1)
