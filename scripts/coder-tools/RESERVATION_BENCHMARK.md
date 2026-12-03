@@ -42,3 +42,21 @@ Evidence is saved under `coder-tools/reservation-benchmark.*`: source policies a
 Seventy-three local checks passed, including real Node execution of the reference on three random sequences, detection of the broken original and five focused mutations, forbidden-import rejection, and edit/review protocol checks. Acceptance controls also verify that model approval cannot override failed host checks, requested changes or failed cleanup. The focused mutations separately reintroduce tuple collisions, stale concurrent stock reads, accepted payload conflicts, permanently cached failures and rollback that erases another successful operation. Local verification used trusted fixture/mutation code, not untrusted model output. Real pinned Gitleaks acceptance on the three fixture files also passed during preparation. Docker isolation inspection and the actual model author/reviewer calls require the Fedora run.
 
 Passing one synthetic task is evidence of bounded multi-file repair, not difficult real-repository competence, a broad benchmark score, independent model review, secure execution of malicious JavaScript, or production readiness. Dependency/static scanners, larger repository tasks, actual worker-tool wiring, long-running recovery, phone controls, protected-content integration and production deployment remain separate acceptance work.
+
+## First Fedora result and saved-answer diagnosis
+
+At pinned commit `9a0663c46a712f9f871a88ee3a538d6464265eb6`, all 73 checks passed on Fedora. Attempt `coder-tools/reservation-benchmark.1dnosz7d` reproduced the defective baseline and passed the reference controls. Qwen completed its author request with `finish_reason=stop`, but returned its JSON inside a Markdown `json` fence. The strict parser rejected that response with `Expecting value: line 1 column 1 (char 0)`. Owned containers were cleaned up. Candidate behavior and the fresh review were not tested by that run; CODER-48 remains failed.
+
+The owner's response preview also retains delimiter-based identity keys and the stale read/await/write stock sequence. Those are visible remaining defects, rather than evidence that stripping the fence would make the patch correct. The full saved candidate must still be measured independently.
+
+`replay_reservation_candidate.py` is a separate diagnostic. It verifies the original failed manifest and retained artifact hashes, binds the response and original verifier seed, and requires the original source, behavioral contract, verifier, adapter and runtime controller to match exactly. It accepts only one complete outer `json` fence without prose or nested fences, removes that wrapper in memory and applies every original candidate validation. It never rewrites the original answer or changes the normal strict parser.
+
+The diagnostic repeats the same baseline/reference controls and tests that exact saved candidate in the existing isolated Node/Gitleaks pipeline. No Qwen engine is started, no replacement answer is generated and no review is performed. Its new evidence directory is `coder-tools/reservation-diagnostic.*`, with a distinct `saved-reservation-candidate-diagnostic` stage. `DIAGNOSTIC COMPLETE` means the measurements were collected; it never establishes a CODER-48 pass, even if candidate checks succeed. Failed behavior is listed group by group. Both workers stay paused.
+
+```bash
+python3 -u scripts/coder-tools/replay_reservation_candidate.py \
+  --base "$HOME/llm-benchmark.r4fQz399" \
+  --attempt "$HOME/llm-benchmark.r4fQz399/coder-tools/reservation-benchmark.1dnosz7d"
+```
+
+Four added local checks cover byte-preserving fence removal with the original strict rejection intact; rejection of prose, incomplete/multiple fences, duplicate JSON and truncated responses; tampered response/changed-oracle rejection; and rejection of successful, wrong-stage or external attempts. The actual saved full response and its behavioral replay still require Fedora.
