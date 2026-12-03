@@ -55,3 +55,5 @@ Primary identities and API implementation:
 - https://github.com/Aider-AI/aider/blob/a4be6ccd87ebaa59b361f3f028d116ce1761b626/pyproject.toml
 - https://github.com/Aider-AI/aider/blob/a4be6ccd87ebaa59b361f3f028d116ce1761b626/aider/coders/base_coder.py
 - https://github.com/Aider-AI/aider/blob/a4be6ccd87ebaa59b361f3f028d116ce1761b626/aider/coders/editblock_coder.py
+
+CODER-51 prepares one fixed publisher-style sampler comparison using the qualified image and unchanged oracle; see [SAMPLING_COMPARISON.md](SAMPLING_COMPARISON.md). Its actual Fedora result remains pending.
