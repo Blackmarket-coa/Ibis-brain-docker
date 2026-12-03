@@ -1,6 +1,8 @@
 """Same local model/behavioral oracle; Aider owns edit prompts and application."""
 import difflib
 import json
+import math
+import subprocess as sp
 from pathlib import Path
 import secrets
 import tempfile
@@ -15,10 +17,47 @@ from reservation_benchmark import BASELINE, CONTRACT, REFERENCE
 from source_gate import file_bytes, sha
 
 
-def evaluate(base, parent, image, adapter_script, prior_path):
+def verify_sampling_slots(data, expected):
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        raise ValueError("Expected the single owned inference slot")
+    slot = data[0]
+    if slot.get("is_processing") is not False or not isinstance(slot.get("params"), dict):
+        raise ValueError("Sampling parameters are unavailable after the owned completion")
+    params = slot["params"]
+    for key, value in expected.items():
+        observed = params.get(key)
+        if (type(observed) not in (int, float) or not math.isfinite(observed)
+                or not math.isclose(observed, value, rel_tol=0, abs_tol=1e-5)):
+            raise ValueError("Effective engine sampler differs at " + key)
+    chain = params.get("samplers")
+    if chain != ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]:
+        raise ValueError("Effective engine sampling chain differs")
+    if params.get("n_predict") != 3072:
+        raise ValueError("Effective engine output budget differs")
+    return {"slot": slot.get("id"), "effective": {k: params[k] for k in expected},
+            "n_predict": params["n_predict"]}
+
+
+def effective_sampling(session, client, directory, expected):
+    session.guard()
+    probe = sp.run(["docker", "exec", client, "node", "-e", benchmark.isolation.HTTP, "slots"],
+                   capture_output=True, timeout=15, check=True)
+    data = json.loads(probe.stdout)
+    (directory / "sampling-slots.json").write_text(json.dumps(data, indent=2))
+    result = verify_sampling_slots(data, expected)
+    (directory / "effective-sampling.json").write_text(json.dumps({"response": data, "verified": result}, indent=2))
+    session.guard()
+    return result
+
+
+def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profile="legacy", sequences=None):
+    sampling = aider_adapter.sampling_settings(sampling_profile)
+    if sequences is not None and (not isinstance(sequences, tuple) or len(sequences) != 2
+            or any(type(x) is not int or not 0 <= x < 2**53 for x in sequences) or sequences[0] == sequences[1]):
+        raise ValueError("Invalid comparison sequence pair")
     prior = contracts.prior_receipt(base, prior_path)
     work = Path(tempfile.mkdtemp(prefix="comparison.", dir=parent))
-    print("=== CODER-50: actual Qwen/Aider comparison ===", flush=True)
+    print("=== Actual Qwen/Aider comparison: " + sampling_profile + " ===", flush=True)
     print("Comparison evidence:", work, flush=True)
     scripts = Path(__file__).resolve().parent
     harness = work / "harness"; harness.mkdir()
@@ -27,7 +66,9 @@ def evaluate(base, parent, image, adapter_script, prior_path):
         target.write_bytes((scripts / name).read_bytes())
     seed = secrets.randbits(53); holdout = seed
     while holdout == seed: holdout = secrets.randbits(53)
-    result = {"stage": "aider-qwen-reservation-comparison", "passed": False, "prior_receipt": prior,
+    if sequences is not None: seed, holdout = sequences
+    result = {"sampling_profile": sampling_profile, "sampling_request": sampling,
+        "sequence_reuse": sequences is not None, "review_sampling_profile": "legacy", "stage": "aider-qwen-reservation-comparison", "passed": False, "prior_receipt": prior,
         "development_seed": seed, "unrevealed_seed": holdout, "adapter_image": image,
         "engine": benchmark.isolation.ENGINE, "model_sha256": benchmark.isolation.MODEL_SHA,
         "runtime": benchmark.isolation.NODE,
@@ -67,14 +108,17 @@ def evaluate(base, parent, image, adapter_script, prior_path):
             message.write_text(text)
             print("Aider/Qwen candidate", number, "with at most one local completion", flush=True)
             receipt = qualify_aider.run_adapter(controller.session, image, root, directory / "state", adapter_script,
-                "aider-" + str(number), message=message, engine=engine)
+                "aider-" + str(number), message=message, engine=engine, sampling_profile=sampling_profile)
+            effective = None
+            if sampling_profile != "legacy":
+                effective = effective_sampling(controller.session, client, directory, sampling)
             content = {name: file_bytes(root, name).decode() for name in sorted(aider_adapter.NAMES)}
             current = contracts.candidate({"choices": [{"finish_reason": "stop", "message": {
                 "role": "assistant", "content": json.dumps({"files": content})}}]})
             if current == previous: raise ValueError("Aider returned unchanged source; no further retries")
             gate = controller.gate("candidate-" + str(number), current)
             development = controller.verify("candidate-" + str(number), gate, seed)
-            result["attempts"].append({"number": number, "adapter_receipt": receipt, "development": development,
+            result["attempts"].append({"number": number, "adapter_receipt": receipt, "effective_sampling": effective, "development": development,
                 "files": {name: sha(text.encode()) for name, text in current.items()}})
             previous = current
             if checks.host_passed(development): break

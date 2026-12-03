@@ -49,7 +49,10 @@ def validate_packages(scripts):
     return manifest
 
 
-def run_adapter(session, image, root, state, script, label, *, fixture=None, message=None, engine=None):
+def run_adapter(session, image, root, state, script, label, *, fixture=None, message=None, engine=None, sampling_profile="legacy"):
+    sampling = aider_adapter.sampling_settings(sampling_profile)
+    if fixture and sampling_profile != "legacy":
+        raise ValueError("Offline fixtures use the legacy profile")
     if (root.is_symlink() or root.resolve(strict=True) != root or not root.is_relative_to(session.work)
             or set(p.name for p in root.iterdir()) != aider_adapter.NAMES
             or state.exists() or state.is_symlink() or state.parent.resolve(strict=True) != state.parent
@@ -71,7 +74,7 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
         arguments += ["--fixture", fixture]
     else:
         mounts["/message.txt"] = (str(message), False)
-        arguments += ["--message-file", "/message.txt"]
+        arguments += ["--message-file", "/message.txt", "--sampling-profile", sampling_profile]
     options = []
     for target, (source, writable) in mounts.items():
         options += ["--mount", f"type=bind,src={source},dst={target}" + ("" if writable else ",readonly")]
@@ -104,6 +107,11 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
             or call.get("response_sha256") != sha((state / "response.json").read_bytes())
             or call.get("transport") != ("synthetic_fixture" if fixture else "private_loopback_http")):
         raise ValueError("Aider transport receipt does not match the retained artifacts")
+    request = json.loads((state / "request.json").read_text())
+    if (receipt.get("sampling_profile") != sampling_profile
+            or any(type(request.get(k)) is not type(v) or request[k] != v for k, v in sampling.items())
+            or request.get("model") != "Qwen-Coder-Tools" or request.get("max_tokens") != 3072):
+        raise ValueError("Aider sampler request differs from its declared profile")
     if fixture:
         if receipt.get("fixture") != fixture or receipt.get("fixture_passed") is not True or receipt.get("models_evaluated") is not False:
             raise ValueError("Aider offline fixture did not pass")

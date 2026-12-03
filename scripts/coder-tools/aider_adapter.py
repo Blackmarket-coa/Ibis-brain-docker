@@ -21,7 +21,23 @@ class NoAnalytics:
     def event(self, *args, **kwargs): pass
 
 
-def edit(root, state, message, fixture_response=None):
+def sampling_settings(profile="legacy"):
+    if profile == "legacy":
+        return {"temperature": 0, "seed": 1}
+    if profile == "qwen-publisher-v1":
+        # Translate the pinned publisher profile to this llama.cpp API.
+        # Neutralize additional engine filters and apply repetition penalties
+        # across the configured 8192-token context, rather than its last 64.
+        return {"temperature": 0.7, "seed": 1, "top_p": 0.8, "top_k": 20,
+                "repeat_penalty": 1.05, "repeat_last_n": 8192, "min_p": 0.0,
+                "typical_p": 1.0, "xtc_probability": 0.0, "dry_multiplier": 0.0,
+                "presence_penalty": 0.0, "frequency_penalty": 0.0,
+                "mirostat": 0, "dynatemp_range": 0.0, "top_n_sigma": -1.0}
+    raise ValueError("Unknown fixed sampling profile")
+
+
+def edit(root, state, message, fixture_response=None, *, sampling_profile="legacy"):
+    sampling = sampling_settings(sampling_profile)
     if importlib.metadata.version("aider-chat") != VERSION:
         raise ValueError("Aider version differs from the qualified package")
     root, state = Path(root).resolve(strict=True), Path(state).resolve(strict=True)
@@ -49,8 +65,8 @@ def edit(root, state, message, fixture_response=None):
     def completion(messages, functions=None, stream=False, temperature=None):
         if calls or functions is not None or stream is not False:
             raise ValueError("Only one plain-text completion is allowed per Aider invocation")
-        packet = {"model": "Qwen-Coder-Tools", "messages": messages, "temperature": 0,
-                  "seed": 1, "max_tokens": 3072, "stream": False, "cache_prompt": False}
+        packet = {"model": "Qwen-Coder-Tools", "messages": messages, **sampling,
+                  "max_tokens": 3072, "stream": False, "cache_prompt": False}
         body = json.dumps(packet).encode()
         if len(body) > 48000: raise ValueError("Aider model context exceeded its byte budget")
         call = {"request_sha256": digest(body), "transport": "synthetic_fixture" if fixture_response is not None else "private_loopback_http"}
@@ -103,7 +119,7 @@ def edit(root, state, message, fixture_response=None):
             raise ValueError("Aider attempted an out-of-scope edit")
         return True
     coder.allowed_to_edit = allowed
-    result = {"version": VERSION, "edit_format": "diff", "models_evaluated": fixture_response is None,
+    result = {"version": VERSION, "edit_format": "diff", "sampling_profile": sampling_profile, "models_evaluated": fixture_response is None,
               "model_calls": calls, "denied_edits": denied, "worker_connected": False,
               "automatic_coding_enabled": False}
     previous = Path.cwd()
@@ -148,9 +164,10 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--fixture", choices=("positive", "outside", "shell"))
     parser.add_argument("--message-file", type=Path)
+    parser.add_argument("--sampling-profile", choices=("legacy", "qwen-publisher-v1"), default="legacy")
     args = parser.parse_args()
     if bool(args.fixture) == bool(args.message_file): parser.error("Choose fixture or message file")
-    result = fixture(args.root, args.state, args.fixture) if args.fixture else edit(args.root, args.state, args.message_file.read_text())
+    result = fixture(args.root, args.state, args.fixture) if args.fixture else edit(args.root, args.state, args.message_file.read_text(), sampling_profile=args.sampling_profile)
     print(MARKER + json.dumps(result), flush=True)
     if not args.fixture and result.get("completed") is not True: raise SystemExit(1)
 

@@ -42,3 +42,7 @@ Primary sources:
 - https://github.com/promptfoo/promptfoo/blob/0.126.0/Dockerfile
 - https://www.promptfoo.dev/docs/providers/echo/
 - https://www.promptfoo.dev/docs/usage/command-line/
+
+## Fixed sampler follow-up
+
+CODER-50 qualified Aider but both Qwen candidates passed only 2/10 groups. [CODER-51](SAMPLING_COMPARISON.md) reuses that image for one fixed publisher-style sampling comparison; its Fedora outcome remains pending. No broader worker is enabled.
