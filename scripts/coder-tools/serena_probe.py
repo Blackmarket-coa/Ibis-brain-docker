@@ -156,6 +156,8 @@ def qualify(root, language):
 
 
 def main():
+    import serena_runtime
+    runtime = serena_runtime.installed_runtime()
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path, required=True)
     args = parser.parse_args()
@@ -166,7 +168,7 @@ def main():
         results.append(result)
         print("PASS:", language, "symbol, cross-file caller, missing symbol and six scope/staleness rejections", flush=True)
     from importlib.metadata import version
-    (args.work / "navigation-receipt.json").write_text(json.dumps({"serena": version("serena-agent"),
+    (args.work / "navigation-receipt.json").write_text(json.dumps({"serena": version("serena-agent"), "runtime": runtime,
         "models_evaluated": False, "worker_connected": False, "projects": results}, indent=2) + "\n")
     print("=== SERENA NAVIGATION FIXTURES PASS ===", flush=True)
 

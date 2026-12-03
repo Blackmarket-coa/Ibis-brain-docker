@@ -1,5 +1,5 @@
 ARG NODE_IMAGE=node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
-ARG PYTHON_IMAGE=python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ARG PYTHON_IMAGE=python@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 FROM ${NODE_IMAGE} AS node
 FROM ${PYTHON_IMAGE}
 
@@ -19,6 +19,8 @@ ENV PATH="/opt/serena/bin:${PATH}" \
     SERENA_HOME=/state/serena \
     SERENA_USAGE_REPORTING=false \
     UV_CACHE_DIR=/state/uv \
+    UV_TOOL_DIR=/state/uv-tools \
+    UV_TOOL_BIN_DIR=/state/uv-bin \
     UV_PYTHON=python3 \
     UV_PYTHON_DOWNLOADS=never \
     UV_NO_CONFIG=1 \
@@ -31,16 +33,19 @@ ENV PATH="/opt/serena/bin:${PATH}" \
 COPY requirements-serena.txt /input/requirements-serena.txt
 COPY wheels/ /input/wheels/
 COPY serena_probe.py /input/serena_probe.py
+COPY serena_runtime.py /input/serena_runtime.py
 RUN mkdir -p /receipts /state/serena /state/uv /state/npm \
     && python -m venv /opt/serena \
     && /opt/serena/bin/python -m pip install --no-cache-dir \
         --report /receipts/pip-install.json \
         -r /input/requirements-serena.txt /input/wheels/*.whl \
     && /opt/serena/bin/python -m pip check \
+    && /opt/serena/bin/python /input/serena_runtime.py > /receipts/python-runtime.json \
     && /opt/serena/bin/python -m pip freeze > /receipts/python-freeze.txt \
     && /opt/serena/bin/python -m pip inspect --local > /receipts/python-packages.json \
     && serena --version > /receipts/serena-version.txt \
     && serena download-ls-dependencies python typescript \
+    && uv tool list > /receipts/uv-tools.txt \
     && npm list --prefix /state/serena/language_servers/static/TypeScriptLanguageServer/ts-lsp \
         --all --json > /receipts/typescript-packages.json \
     && cp -a /state /opt/serena-seed \

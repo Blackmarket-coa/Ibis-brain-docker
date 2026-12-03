@@ -14,7 +14,7 @@ import zipfile
 
 import install_foundation as foundation
 
-PYTHON_IMAGE = "python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
+PYTHON_IMAGE = "python@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3"
 NODE_IMAGE = "node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530"
 WHEELS = (
     {"name": "serena_agent-2.1.0-py3-none-any.whl", "version": "2.1.0",
@@ -113,6 +113,8 @@ def verify_receipt(path):
     result = json.loads(path.read_text())
     if result.get("serena") != "2.1.0" or result.get("models_evaluated") is not False or result.get("worker_connected") is not False:
         raise ValueError("Unexpected navigation qualification identity or scope")
+    if result.get("runtime") != {"required_python": "3.13", "resolved_python": [3, 13], "managed_downloads": False}:
+        raise ValueError("Missing or incompatible offline language-server Python receipt")
     projects = result.get("projects", [])
     if len(projects) != 2 or {v.get("language") for v in projects} != set(SOURCES):
         raise ValueError("Both Python and TypeScript qualification results are required")
@@ -151,7 +153,7 @@ def main():
                 directory.mkdir(parents=True, exist_ok=True)
             print("=== CODER-43: isolated Serena navigation qualification ===", flush=True)
             print("Evidence:", work, flush=True)
-            for name in ("Dockerfile.serena", "requirements-serena.txt", "serena_probe.py"):
+            for name in ("Dockerfile.serena", "requirements-serena.txt", "serena_probe.py", "serena_runtime.py"):
                 shutil.copyfile(scripts / name, context / name)
             for asset in WHEELS:
                 foundation.guard(base)

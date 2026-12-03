@@ -9,6 +9,30 @@ from unittest.mock import MagicMock, patch
 
 import install_serena as installer
 import serena_probe as probe
+import serena_runtime as runtime
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_python312_is_rejected_before_language_server_downloads(self):
+        run = MagicMock()
+        with self.assertRaisesRegex(ValueError, "require Python 3.13"):
+            runtime.verify_runtime("3.13", (3, 12, 9), run)
+        run.assert_not_called()
+
+    def test_python313_must_resolve_without_managed_downloads(self):
+        run = MagicMock(side_effect=["/usr/local/bin/python3.13\n", "[3, 13]\n"])
+        result = runtime.verify_runtime("3.13", (3, 13, 5), run)
+        self.assertEqual(result["resolved_python"], [3, 13])
+        self.assertFalse(result["managed_downloads"])
+        self.assertEqual(run.call_args_list[0].args[0],
+                         ["uv", "python", "find", "3.13", "--no-python-downloads"])
+
+    def test_missing_or_incompatible_interpreter_stops_qualification(self):
+        import subprocess
+        for run in (MagicMock(side_effect=subprocess.CalledProcessError(1, "uv")),
+                    MagicMock(side_effect=["/wrong/python", "[3, 12]"])):
+            with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                runtime.verify_runtime("3.13", (3, 13, 5), run)
 
 
 class GatewayTests(unittest.TestCase):
@@ -91,9 +115,11 @@ class IsolationTests(unittest.TestCase):
             results=[{"language":language,"tools":list(probe.TOOLS),"rejections":6,"source_unchanged":True,
                       "source_hashes":{p:installer.foundation.sha(s.encode()) for p,s in sources.items()}}
                      for language,sources in probe.SOURCES.items()]
-            receipt={"serena":"2.1.0","models_evaluated":False,"worker_connected":False,"projects":results}
+            receipt={"serena":"2.1.0","models_evaluated":False,"worker_connected":False,"projects":results,
+                     "runtime":{"required_python":"3.13","resolved_python":[3,13],"managed_downloads":False}}
             path.write_text(json.dumps(receipt));installer.verify_receipt(path)
-            for changes in ({"worker_connected":True},{"projects":results[:1]}, {"serena":"other"}):
+            for changes in ({"worker_connected":True},{"projects":results[:1]}, {"serena":"other"}, {"runtime":None},
+                            {"runtime":{"required_python":"3.13","resolved_python":[3,12],"managed_downloads":False}}):
                 path.write_text(json.dumps({**receipt,**changes}))
                 with self.assertRaises(ValueError):
                     installer.verify_receipt(path)
