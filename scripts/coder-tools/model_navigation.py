@@ -74,7 +74,10 @@ def verify_answer(choice, history, language, missing):
                 "body": None if missing else probe.SOURCES[language][pricing].strip(),
                 "callers": [] if missing else [{"name": "checkout_total", "path": checkout}]}
     if not isinstance(answer, dict) or type(answer.get("exists")) is not bool or answer != expected:
-        raise ValueError("Final answer differs from independent fixture truth")
+        fields = [key for key in expected if not isinstance(answer, dict) or answer.get(key) != expected[key]]
+        if not isinstance(answer, dict) or set(answer) != set(expected) or type(answer.get("exists")) is not bool:
+            fields.append("JSON schema")
+        raise ValueError("Final answer differs from independent fixture truth; fields: " + ", ".join(fields))
     selected = [h for h in history if h["args"] == {"relative_path": pricing, "name": target}]
     symbols = [h["result"] for h in selected if h["tool"] == "find_symbol"]
     if not symbols:

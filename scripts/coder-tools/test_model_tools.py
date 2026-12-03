@@ -49,6 +49,25 @@ class NativeEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             nav.verify_answer(self.choice(True), history, "python", True)
 
+    def test_missing_symbol_source_path_identifies_the_searched_file(self):
+        # Captured CODER-44 failure: genuine empty retrieval, correct absence,
+        # but null source_path under an originally ambiguous field definition.
+        history = [{"tool": "find_symbol", "args": {"relative_path": "pricing.py",
+                    "name": "BMC_symbol_that_does_not_exist"}, "result": []}]
+        choice = self.choice(True)
+        value = json.loads(choice["message"]["content"])
+        for wrong_path in (None, "checkout.py"):
+            value["source_path"] = wrong_path
+            choice["message"]["content"] = json.dumps(value)
+            with self.assertRaisesRegex(ValueError, "fields: source_path"):
+                nav.verify_answer(choice, history, "python", True)
+        value["source_path"] = "pricing.py"
+        choice["message"]["content"] = json.dumps(value)
+        result = nav.verify_answer(choice, history, "python", True)
+        self.assertIs(result["exists"], False)
+        self.assertIsNone(result["body"])
+        self.assertEqual(result["source_path"], "pricing.py")
+
     def test_tool_errors_truncation_and_invented_final_fields_cannot_pass(self):
         choice = self.choice(); choice["finish_reason"] = "length"
         with self.assertRaises(ValueError):

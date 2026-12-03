@@ -15,6 +15,12 @@ Every call is executed by a real Serena process through the qualified read-only 
 
 This is a four-case wiring and grounding test on simple synthetic source. It is not a difficult/held-out coding benchmark, prompt-injection acceptance, complete security qualification, evaluation of Promptfoo against a model, or proof of general tool-use reliability. A failure is retained for diagnosis; the harness never replaces a model answer with a passing one.
 
+### First Fedora attempt and clarified output contract
+
+The first attempt at `coder-tools/model-tools.5yqf_td6` passed the Python present-symbol case using actual native calls and grounded source/caller evidence. For the missing-symbol case, Qwen called `find_symbol` with the exact requested filename/name, received `[]` and correctly answered `exists=false`, `body=null`, `callers=[]`. Its `source_path=null` differed from the evaluator's expected searched filename. The original prompt did not define that field's meaning for absence, so this was an underspecified output contract, not evidence of an invented symbol or failed retrieval. The attempt stopped and did not establish CODER-44 acceptance; TypeScript was not reached.
+
+The retry explicitly defines `source_path` as the relative filename searched, including when no symbol is found. Expected fixture values and retrieval requirements are unchanged. Validation now reports mismatched field names, and a regression replays the captured null-path answer, rejects an incorrect searched filename, and accepts the explicit contract only with actual matching empty retrieval. The original attempt is retained. Re-run all four cases under the clarified prompt and keep the new receipt separate.
+
 ## Scope and execution
 
 Run from a pinned reviewed checkout:
@@ -32,7 +38,7 @@ The service is bounded to 45 minutes and each HTTP request to approximately ten 
 
 ## Preparation evidence
 
-Twenty-nine local tool tests passed, including rejection of correct-looking answers without tool evidence, absent caller evidence, wrong missing-symbol targets, fabricated fields, non-boolean status, text masquerading as a call, duplicate native IDs, extra arguments and escaped paths. The actual offline Serena bridge was exercised locally for Python and TypeScript with cross-file references and source-preserving shutdown. Those bridge checks used a trusted test controller; no local Qwen result is claimed. Actual Qwen generation and Docker execution require the Fedora CODER-44 run.
+Thirty local tool tests passed, including the captured missing-symbol field mismatch and rejection of correct-looking answers without tool evidence, absent caller evidence, wrong missing-symbol targets, fabricated fields, non-boolean status, text masquerading as a call, duplicate native IDs, extra arguments and escaped paths. The actual offline Serena bridge was exercised locally for Python and TypeScript with cross-file references and source-preserving shutdown. Those bridge checks used a trusted test controller; no local Qwen result is claimed. Actual Qwen generation and Docker execution require the Fedora CODER-44 run.
 
 After a pass, continue source-versioned retrieval, security integration, excluded-content tests and difficult repeated coding evaluations before broader worker integration. Correct inherited sidecar health checks separately after verifying endpoint contracts.
 
