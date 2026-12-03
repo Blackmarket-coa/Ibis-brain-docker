@@ -49,9 +49,10 @@ def validate_packages(scripts):
     return manifest
 
 
-def run_adapter(session, image, root, state, script, label, *, fixture=None, message=None, engine=None, sampling_profile="legacy"):
+def run_adapter(session, image, root, state, script, label, *, fixture=None, message=None, engine=None, sampling_profile="legacy", model_profile="qwen"):
     sampling = aider_adapter.sampling_settings(sampling_profile)
-    if fixture and sampling_profile != "legacy":
+    alias, http_timeout = aider_adapter.model_settings(model_profile)
+    if fixture and (sampling_profile != "legacy" or model_profile != "qwen"):
         raise ValueError("Offline fixtures use the legacy profile")
     if (root.is_symlink() or root.resolve(strict=True) != root or not root.is_relative_to(session.work)
             or set(p.name for p in root.iterdir()) != aider_adapter.NAMES
@@ -74,7 +75,7 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
         arguments += ["--fixture", fixture]
     else:
         mounts["/message.txt"] = (str(message), False)
-        arguments += ["--message-file", "/message.txt", "--sampling-profile", sampling_profile]
+        arguments += ["--message-file", "/message.txt", "--sampling-profile", sampling_profile, "--model-profile", model_profile]
     options = []
     for target, (source, writable) in mounts.items():
         options += ["--mount", f"type=bind,src={source},dst={target}" + ("" if writable else ",readonly")]
@@ -84,7 +85,7 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
     with (state / "stdout.log").open("wb") as out, (state / "stderr.log").open("wb") as err:
         try:
             process = sp.Popen(["docker", "start", "--attach", identifier], stdout=out, stderr=err)
-            session.wait(process, 120 if fixture else 620)
+            session.wait(process, 120 if fixture else http_timeout + 20)
             state_info = json.loads(isolation.docker("inspect", identifier))[0]["State"]
             if state_info["Running"] or state_info.get("OOMKilled") or state_info["ExitCode"] != 0:
                 raise ValueError("Aider runtime did not exit cleanly")
@@ -110,7 +111,8 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
     request = json.loads((state / "request.json").read_text())
     if (receipt.get("sampling_profile") != sampling_profile
             or any(type(request.get(k)) is not type(v) or request[k] != v for k, v in sampling.items())
-            or request.get("model") != "Qwen-Coder-Tools" or request.get("max_tokens") != 3072):
+            or receipt.get("model_profile") != model_profile or receipt.get("model_alias") != alias
+            or request.get("model") != alias or request.get("max_tokens") != 3072):
         raise ValueError("Aider sampler request differs from its declared profile")
     if fixture:
         if receipt.get("fixture") != fixture or receipt.get("fixture_passed") is not True or receipt.get("models_evaluated") is not False:

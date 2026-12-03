@@ -7,6 +7,8 @@ from pathlib import Path
 import secrets
 import tempfile
 
+import reference_runtime
+
 import aider_adapter
 import iterative_reservations as checks
 import qualify_aider
@@ -50,14 +52,17 @@ def effective_sampling(session, client, directory, expected):
     return result
 
 
-def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profile="legacy", sequences=None):
+def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profile="legacy", sequences=None, model_profile="qwen"):
     sampling = aider_adapter.sampling_settings(sampling_profile)
+    alias, _ = aider_adapter.model_settings(model_profile)
+    reference = model_profile == "hermes-reference"
+    budget = 1 if reference else 2
     if sequences is not None and (not isinstance(sequences, tuple) or len(sequences) != 2
             or any(type(x) is not int or not 0 <= x < 2**53 for x in sequences) or sequences[0] == sequences[1]):
         raise ValueError("Invalid comparison sequence pair")
     prior = contracts.prior_receipt(base, prior_path)
     work = Path(tempfile.mkdtemp(prefix="comparison.", dir=parent))
-    print("=== Actual Qwen/Aider comparison: " + sampling_profile + " ===", flush=True)
+    print("=== Actual " + alias + "/Aider comparison: " + sampling_profile + " ===", flush=True)
     print("Comparison evidence:", work, flush=True)
     scripts = Path(__file__).resolve().parent
     harness = work / "harness"; harness.mkdir()
@@ -68,16 +73,16 @@ def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profil
     while holdout == seed: holdout = secrets.randbits(53)
     if sequences is not None: seed, holdout = sequences
     result = {"sampling_profile": sampling_profile, "sampling_request": sampling,
-        "sequence_reuse": sequences is not None, "review_sampling_profile": "legacy", "stage": "aider-qwen-reservation-comparison", "passed": False, "prior_receipt": prior,
+        "author_model_profile": model_profile, "sequence_reuse": sequences is not None, "review_model_sha256": benchmark.isolation.MODEL_SHA, "review_sampling_profile": "legacy", "stage": "aider-hermes-reference-comparison" if reference else "aider-qwen-reservation-comparison", "passed": False, "prior_receipt": prior,
         "development_seed": seed, "unrevealed_seed": holdout, "adapter_image": image,
-        "engine": benchmark.isolation.ENGINE, "model_sha256": benchmark.isolation.MODEL_SHA,
+        "engine": benchmark.isolation.ENGINE, "model_sha256": reference_runtime.MODEL_SHA if reference else benchmark.isolation.MODEL_SHA,
         "runtime": benchmark.isolation.NODE,
-        "max_candidate_generations": 2, "max_feedback_repairs": 1, "attempts": [],
+        "max_candidate_generations": budget, "max_feedback_repairs": budget - 1, "attempts": [],
         "models_evaluated": False, "worker_connected": False, "automatic_coding_enabled": False,
-        "review_independence": "Fresh messages using the same model, not an independent model"}
+        "review_independence": "Fresh Qwen messages reviewing Hermes code; tests remain the acceptance oracle" if reference else "Fresh messages using the same model, not an independent model"}
     controller = None
     try:
-        controller = benchmark.Benchmark(base, work)
+        controller = benchmark.Benchmark(base, work, timeout_seconds=9000 if reference else 2700)
         for label, files, selected in (("baseline", BASELINE, seed), ("reference", REFERENCE, seed),
                                        ("reference-unrevealed", REFERENCE, holdout)):
             gate = controller.gate(label, files)
@@ -87,7 +92,7 @@ def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profil
                 or not checks.host_passed(result["reference"]) or not checks.host_passed(result["reference-unrevealed"])):
             raise ValueError("Original development/unrevealed controls were not established")
         root = work / "edits"; benchmark.write_sources(root, BASELINE)
-        client = benchmark.ready_engine(controller, base)
+        client = reference_runtime.ready_engine(controller, base) if reference else benchmark.ready_engine(controller, base)
         # ready_engine creates engine immediately before its HTTP client. Resolve
         # the engine through that client's inspected namespace, not a name search.
         info = json.loads(benchmark.isolation.docker("inspect", client))[0]
@@ -96,7 +101,7 @@ def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profil
         engine = network[len("container:"):]
         if engine not in controller.session.owned: raise ValueError("Aider engine is not owned by this attempt")
         previous = BASELINE; development = None; feedback = None
-        for number in (1, 2):
+        for number in range(1, budget + 1):
             directory = work / ("aider-" + str(number)); directory.mkdir()
             message = directory / "message.txt"
             text = (CONTRACT.split("Change only keys.mjs", 1)[0]
@@ -106,9 +111,9 @@ def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profil
                 "Review every public contract requirement before editing.")
             if feedback is not None: text += "\nTrusted development feedback:\n" + json.dumps(feedback)
             message.write_text(text)
-            print("Aider/Qwen candidate", number, "with at most one local completion", flush=True)
+            print("Aider/" + alias + " candidate", number, "with at most one local completion", flush=True)
             receipt = qualify_aider.run_adapter(controller.session, image, root, directory / "state", adapter_script,
-                "aider-" + str(number), message=message, engine=engine, sampling_profile=sampling_profile)
+                "aider-" + str(number), message=message, engine=engine, sampling_profile=sampling_profile, model_profile=model_profile)
             effective = None
             if sampling_profile != "legacy":
                 effective = effective_sampling(controller.session, client, directory, sampling)
@@ -127,7 +132,11 @@ def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profil
             gate = controller.gate("unrevealed", previous)
             result["unrevealed_sequence"] = controller.verify("unrevealed", gate, holdout)
         else:
-            result["stop_reason"] = "Two-candidate Aider development budget exhausted"
+            result["stop_reason"] = "One-candidate Hermes reference budget exhausted" if reference else "Two-candidate Aider development budget exhausted"
+        if reference:
+            reference_runtime.stop_author(controller.session, client)
+            result["author_stopped_before_review"] = True
+            client = benchmark.ready_engine(controller, base)
         print("Qwen: fresh schema-constrained review of Aider candidate", flush=True)
         reviewed = structured.model_request(controller.session, client, work, "review", "review",
                                             benchmark.review_messages(previous), 1024)
@@ -137,7 +146,7 @@ def evaluate(base, parent, image, adapter_script, prior_path, *, sampling_profil
         patch = "".join("".join(difflib.unified_diff(BASELINE[name].splitlines(True), previous[name].splitlines(True),
             fromfile="a/" + name, tofile="b/" + name)) for name in sorted(aider_adapter.NAMES))
         (work / "candidate.patch").write_text(patch)
-    except Exception as error:
+    except (Exception, KeyboardInterrupt) as error:
         result["passed"] = False; result["error"] = str(error)[:1000]
     finally:
         try:

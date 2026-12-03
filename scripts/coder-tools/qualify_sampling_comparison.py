@@ -115,7 +115,10 @@ def verify_oracle(scripts):
             raise ValueError("Frozen behavioral contract or oracle changed: " + name)
 
 
-def main():
+def main(*, reference=False):
+    if type(reference) is not bool: raise ValueError("Invalid fixed reference selection")
+    code = "CODER-52" if reference else "CODER-51"
+    profile = "hermes-publisher-v1" if reference else PROFILE
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--tool-receipt", type=Path, required=True)
@@ -133,11 +136,11 @@ def main():
     signal.signal(signal.SIGINT, stop)
     with (base / "fbm-coder-19/worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        work = Path(tempfile.mkdtemp(prefix="sampling-comparison.", dir=base / "coder-tools"))
-        print("=== CODER-51: fixed Qwen sampling comparison; qualified image reused ===", flush=True)
+        work = Path(tempfile.mkdtemp(prefix="hermes-reference." if reference else "sampling-comparison.", dir=base / "coder-tools"))
+        print("=== " + code + ": " + ("one-candidate Hermes reference" if reference else "fixed Qwen sampling comparison") + "; qualified image reused ===", flush=True)
         print("Evidence:", work, flush=True)
-        result = {"stage": "qwen-publisher-sampling-development-comparison", "passed": False,
-                  "sampling_profile": PROFILE, "sampling_request": adapter.sampling_settings(PROFILE),
+        result = {"stage": "hermes-one-candidate-reference" if reference else "qwen-publisher-sampling-development-comparison", "passed": False,
+                  "sampling_profile": profile, "sampling_request": adapter.sampling_settings(profile),
                   "prior": prior, "frozen_oracle": ORACLE, "models_evaluated": False,
                   "worker_connected": False, "automatic_coding_enabled": False,
                   "scope": "Known development task; not unseen-task or repeated-run qualification"}
@@ -165,7 +168,8 @@ def main():
             foundation.guard(base)
             verify_oracle(scripts)
             result["comparison"] = comparison.evaluate(base, work, IMAGE, script, args.prior_receipt,
-                sampling_profile=PROFILE, sequences=prior["sequences"])
+                sampling_profile=profile, sequences=prior["sequences"],
+                model_profile="hermes-reference" if reference else "qwen")
             result["models_evaluated"] = result["comparison"].get("models_evaluated") is True
             result["passed"] = result["comparison"].get("passed") is True
         except (Exception, KeyboardInterrupt) as error:
@@ -184,8 +188,8 @@ def main():
             (work / "manifest.json").write_text(json.dumps(result, indent=2) + "\n")
         print("Manifest:", work / "manifest.json", flush=True)
         print("Coding remains paused. Previous failures remain recorded.", flush=True)
-        if not result["passed"]: raise SystemExit("CODER-51 FAILED: inspect component, sampler and model evidence separately")
-        print("=== CODER-51 PASS: one known-task sampling comparison; broader coding remains unqualified ===", flush=True)
+        if not result["passed"]: raise SystemExit(code + " FAILED: inspect component, sampler and model evidence separately")
+        print("=== " + code + " PASS: one known-task comparison; broader coding remains unqualified ===", flush=True)
 
 
 if __name__ == "__main__": main()

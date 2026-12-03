@@ -75,11 +75,11 @@ def write_sources(root, files):
 
 
 class Benchmark:
-    def __init__(self, base, work):
+    def __init__(self, base, work, *, timeout_seconds=2700):
         self.work, self.gates = work, []
-        self.session = isolation.Session(base, work, owner="coder-reservation-48")
+        self.session = isolation.Session(base, work, owner="coder-reservation-48", timeout_seconds=timeout_seconds)
         directory, self.identity = release.foundation_tools(base, work)
-        self.containers = release.Containers(base, work, directory)
+        self.containers = release.Containers(base, work, directory, timeout_seconds=timeout_seconds)
         artifacts = work / "scan-artifacts"; artifacts.mkdir()
         self.tools = release.Tools(self.containers.execute, artifacts)
         self.session.source_guard = self.check
