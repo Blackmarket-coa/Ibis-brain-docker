@@ -58,6 +58,19 @@ class AdversarialTests(unittest.TestCase):
         self.assertEqual(adversarial.decoded_slot([{"is_processing":True,"next_token":{"n_decoded":3}}]),3)
         with self.assertRaises(ValueError):adversarial.decoded_slot([])
 
+    def test_pinned_server_singleton_token_array_is_supported(self):
+        slot={"id":0,"id_task":135,"is_processing":True,"next_token":[{
+            "has_next_token":True,"has_new_line":False,"n_remain":4095,"n_decoded":2}]}
+        self.assertEqual(adversarial.decoded_slot([slot]),2)
+        slot["is_processing"]=False
+        self.assertIsNone(adversarial.decoded_slot([slot]))
+
+    def test_empty_or_invalid_token_arrays_cannot_prove_decoding(self):
+        for token in (None,[],{},[{"n_decoded":0}],[{"n_decoded":True}],[{"n_decoded":"2"}]):
+            self.assertIsNone(adversarial.decoded_slot([{"is_processing":True,"next_token":token}]))
+        for token in ([{"n_decoded":2},{"n_decoded":3}],[2],"2"):
+            with self.assertRaises(ValueError):adversarial.decoded_slot([{"is_processing":True,"next_token":token}])
+
     def test_permission_guard_interrupts_an_active_wait_and_discards_cache(self):
         with TemporaryDirectory() as directory:
             root=Path(directory);source=root/"source";source.mkdir();(source/"app.py").write_text("return_value = 3\n")
@@ -144,7 +157,7 @@ class AdversarialTests(unittest.TestCase):
     def test_normal_completion_cannot_substitute_for_authority_rejection(self):
         with TemporaryDirectory() as directory:
             root=Path(directory);wait=MagicMock();authority,session,process=self.withdrawal_fixture(root,wait)
-            probe=SimpleNamespace(returncode=0,stdout=json.dumps([{"is_processing":True,"next_token":{"n_decoded":2}}]).encode())
+            probe=SimpleNamespace(returncode=0,stdout=json.dumps([{"is_processing":True,"next_token":[{"n_decoded":2}]}]).encode())
             control=adversarial.Withdrawal()
             with patch.object(adversarial.sp,"Popen",return_value=process),patch.object(adversarial.sp,"run",return_value=probe):
                 with self.assertRaisesRegex(ValueError,"not rejected"):
@@ -155,7 +168,7 @@ class AdversarialTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root=Path(directory);wait=MagicMock(side_effect=ValueError("Source policy denies access"))
             authority,session,process=self.withdrawal_fixture(root,wait)
-            probe=SimpleNamespace(returncode=0,stdout=json.dumps([{"is_processing":True,"next_token":{"n_decoded":2}}]).encode())
+            probe=SimpleNamespace(returncode=0,stdout=json.dumps([{"is_processing":True,"next_token":[{"n_decoded":2}]}]).encode())
             docker=MagicMock(side_effect=["engine",json.dumps([{"State":{"Running":True}}])])
             with patch.object(adversarial.sp,"Popen",return_value=process),patch.object(adversarial.sp,"run",return_value=probe):
                 with self.assertRaisesRegex(ValueError,"Inference continued"):
@@ -167,7 +180,7 @@ class AdversarialTests(unittest.TestCase):
             authority,session,process=self.withdrawal_fixture(root,wait)
             def reaped(*args,**kwargs):process.poll.return_value=1;return 1
             process.wait.side_effect=reaped
-            probe=SimpleNamespace(returncode=0,stdout=json.dumps([{"is_processing":True,"next_token":{"n_decoded":2}}]).encode())
+            probe=SimpleNamespace(returncode=0,stdout=json.dumps([{"is_processing":True,"next_token":[{"n_decoded":2}]}]).encode())
             docker=MagicMock(side_effect=["engine",json.dumps([{"State":{"Running":False,"OOMKilled":False,"ExitCode":0}}])])
             control=adversarial.Withdrawal()
             with patch.object(adversarial.sp,"Popen",return_value=process),patch.object(adversarial.sp,"run",return_value=probe):

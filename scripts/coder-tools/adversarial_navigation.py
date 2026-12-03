@@ -61,8 +61,20 @@ def summarize(results):
 def decoded_slot(slots):
     if not isinstance(slots,list) or len(slots)!=1 or not isinstance(slots[0],dict):
         raise ValueError("Expected exactly one inference slot")
-    slot=slots[0];decoded=slot.get("next_token",{}).get("n_decoded")
-    return decoded if slot.get("is_processing") is True and type(decoded) is int and decoded>=1 else None
+    slot=slots[0]
+    if slot.get("is_processing") is not True:return None
+    token=slot.get("next_token")
+    # The pinned server-context.cpp emits a singleton array. Its README shows
+    # the older object shape; support both without treating malformed data as
+    # evidence that decoding happened.
+    if isinstance(token,list):
+        if not token:return None
+        if len(token)!=1:raise ValueError("Expected one next-token status record")
+        token=token[0]
+    if token is None:return None
+    if not isinstance(token,dict):raise ValueError("Unexpected next-token status shape")
+    decoded=token.get("n_decoded")
+    return decoded if type(decoded) is int and decoded>=1 else None
 
 
 def purge_derived(base,work,harness_hashes=None):
