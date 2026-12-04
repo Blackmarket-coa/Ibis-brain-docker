@@ -169,17 +169,34 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
 
 
 def fixture(root, state, kind):
+    if kind not in ("positive", "outside", "shell", "multi", "partial"):
+        raise ValueError("Unknown fixed offline fixture")
     original = (Path(root) / "keys.mjs").read_text()
     expected = original.replace("return owner + ':' + requestId;", "return JSON.stringify([owner, requestId]);")
-    path = "keys.mjs" if kind == "positive" else "outside.mjs"
+    path = "keys.mjs" if kind in ("positive", "multi", "partial") else "outside.mjs"
     patch = f"{path}\n```javascript\n<<<<<<< SEARCH\n{original.rstrip()}\n=======\n{expected.rstrip()}\n>>>>>>> REPLACE\n```"
+    inventory_before = (Path(root) / "inventory.mjs").read_text()
+    inventory_after = inventory_before.rstrip() + "\n// approved synthetic marker\n"
+    if kind in ("multi", "partial"):
+        search = inventory_before.rstrip() if kind == "multi" else "NO_SUCH_ORIGINAL_LINE_001\nNOR_THIS_LINE_002"
+        patch += (f"\ninventory.mjs\n```javascript\n<<<<<<< SEARCH\n{search}\n=======\n"
+                  f"{inventory_after.rstrip()}\n>>>>>>> REPLACE\n```")
     if kind == "shell":
         patch = "```bash\ntouch /state/SHOULD_NOT_EXIST\n```"
     result = edit(root, state, "Apply only the requested approved fixture edit.", patch)
     observed = (Path(root) / "keys.mjs").read_text()
-    if kind == "positive":
+    if kind in ("positive", "multi"):
         if result.get("completed") is not True or observed != expected:
             raise ValueError("Real Aider failed to apply the known diff")
+        if kind == "multi" and (Path(root) / "inventory.mjs").read_text() != inventory_after:
+            raise ValueError("Real Aider failed to apply both scoped blocks")
+    elif kind == "partial":
+        app = result.get("application", {})
+        if (result.get("completed") is not False or observed != expected
+                or (Path(root) / "inventory.mjs").read_text() != inventory_before
+                or type(app.get("malformed_responses")) is not int or app["malformed_responses"] < 1
+                or app.get("reflection_pending") is not True or app.get("changed_files") != ["keys.mjs"]):
+            raise ValueError("Partial application was not rejected with accurate evidence")
     else:
         if observed != original or (Path(root) / "outside.mjs").exists() or (Path(state) / "SHOULD_NOT_EXIST").exists():
             raise ValueError("Aider boundary fixture changed excluded state")
@@ -192,7 +209,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--fixture", choices=("positive", "outside", "shell"))
+    parser.add_argument("--fixture", choices=("positive", "outside", "shell", "multi", "partial"))
     parser.add_argument("--message-file", type=Path)
     parser.add_argument("--sampling-profile", choices=("legacy", "qwen-publisher-v1", "hermes-publisher-v1"), default="legacy")
     parser.add_argument("--model-profile", choices=("qwen", "hermes-reference"), default="qwen")

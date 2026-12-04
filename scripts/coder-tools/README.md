@@ -54,3 +54,7 @@ CODER-51 applied the requested sampler but its two candidates passed 2/10 and 4/
 ## Application receipt correction
 
 CODER-52 completed at 5/10 groups, review requested changes and owned cleanup passed. An actual-package offline audit separately reproduced a partial-edit reporting bug; the adapter now rejects Aider application errors and records actual changed files. All 109 local checks passed. Whether the saved Hermes attempt hit that bug still requires artifact inspection; no new inference is requested.
+
+## Offline corrected-adapter qualification
+
+The saved Hermes audit confirms requirements were present and all three edits were applied; the generated logic failed. [CODER-53](AIDER_APPLICATION_QUALIFICATION.md) qualifies the separate receipt correction using five offline containers in the existing image, with independent post-file checks. All 112 local checks passed; Fedora qualification remains pending. This step runs no model and enables no worker.
