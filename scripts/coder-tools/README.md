@@ -58,3 +58,7 @@ CODER-52 completed at 5/10 groups, review requested changes and owned cleanup pa
 ## Offline corrected-adapter qualification
 
 The saved Hermes audit confirms requirements were present and all three edits were applied; the generated logic failed. [CODER-53](AIDER_APPLICATION_QUALIFICATION.md) qualifies the separate receipt correction using five offline containers in the existing image, with independent post-file checks. All 112 local checks passed; Fedora qualification remains pending. This step runs no model and enables no worker.
+
+## Fixed-stage workflow experiment
+
+CODER-53 passed all five corrected-application cases on Fedora without inference. [CODER-54](STAGED_RESERVATIONS.md) prepares three human-authored one-file Qwen stages with cumulative checks, no repairs and unchanged final acceptance. Docker scope probes and model results remain pending; coding stays paused.

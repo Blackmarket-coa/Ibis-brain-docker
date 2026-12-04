@@ -49,7 +49,9 @@ def validate_packages(scripts):
     return manifest
 
 
-def run_adapter(session, image, root, state, script, label, *, fixture=None, message=None, engine=None, sampling_profile="legacy", model_profile="qwen"):
+def run_adapter(session, image, root, state, script, label, *, fixture=None, message=None, engine=None, sampling_profile="legacy", model_profile="qwen", writable_file=None):
+    if writable_file is not None and writable_file not in aider_adapter.NAMES:
+        raise ValueError("Writable file must be one exact approved filename")
     sampling = aider_adapter.sampling_settings(sampling_profile)
     alias, http_timeout = aider_adapter.model_settings(model_profile)
     if fixture and (sampling_profile != "legacy" or model_profile != "qwen"):
@@ -69,7 +71,7 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
     state.mkdir()
     mounts = {"/work": (str(root), False), "/state": (str(state), True), "/runner.py": (str(script), False)}
     for name in sorted(aider_adapter.NAMES):
-        mounts["/work/" + name] = (str(root / name), True)
+        mounts["/work/" + name] = (str(root / name), writable_file is None or name == writable_file)
     arguments = ["-B", "/runner.py", "--root", "/work", "--state", "/state"]
     if fixture:
         arguments += ["--fixture", fixture]
@@ -127,6 +129,8 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
             raise ValueError("Aider offline fixture did not pass")
     elif receipt.get("completed") is not True or receipt.get("models_evaluated") is not True or receipt.get("denied_edits"):
         raise ValueError("Actual Aider edit did not complete within its scope")
+    if writable_file is not None and any(name != writable_file for name in [*receipt.get("application", {}).get("changed_files", []), *receipt.get("application", {}).get("declared_edit_paths", [])]):
+        raise ValueError("Adapter addressed a file outside its stage scope")
     return receipt
 
 
