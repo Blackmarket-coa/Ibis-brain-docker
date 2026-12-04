@@ -74,3 +74,7 @@ CODER-55 logged six Fedora fixture passes, then failed before the cross-scope ca
 ## Qualified-scope workflow trial
 
 CODER-55R passed both Fedora invocations: seven offline application cases and independent kernel scope verification, with no model evaluated. Reuse `aider-scoped-application.j_8yo95e/manifest.json`. [CODER-56](QUALIFIED_STAGES.md) prepares a separate fixed-budget model trial and binds that receipt instead of repeating qualified setup. All 134 local checks pass (119 pass/15 skips on plain host). Its actual model outcome remains pending; previous failed attempts remain recorded and coding workers stay paused.
+
+## Review-guided identity repair
+
+CODER-56 failed the identity check: validation was added but the ambiguous colon key remained. Its review rejected the patch and cleanup passed, although one inventory explanation was incorrect. [CODER-57](REVIEW_GUIDED_IDENTITY.md) binds that exact failed snapshot and review, reproduces the collision before model loading, then allows one keys-only repair completion with only the matching identity finding. It preserves prior attempts and explicitly separates identity repair from full-package readiness. All 147 local checks pass (132 pass/15 package skips on plain host). Actual Qwen/Fedora outcome remains pending; both workers remain paused.
