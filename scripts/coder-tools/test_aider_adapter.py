@@ -94,6 +94,40 @@ class RealAiderTests(unittest.TestCase):
             self.assertEqual(len(result["model_calls"]), 1)
             return result
 
+    def mixed_blocks(self, malformed):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory); root = work / "source"; root.mkdir(); state = work / "state"; state.mkdir()
+            for name, text in BASELINE.items(): (root / name).write_text(text)
+            key_before = BASELINE["keys.mjs"]
+            key_after = key_before.replace("return owner + ':' + requestId;", "return JSON.stringify([owner, requestId]);")
+            inventory_before = BASELINE["inventory.mjs"]
+            search = "THIS_SOURCE_DOES_NOT_EXIST_001\nNOR_THIS_SOURCE_002" if malformed else inventory_before.rstrip()
+            inventory_after = inventory_before.rstrip() + "\n// approved synthetic marker"
+            blocks = (f"keys.mjs\n```javascript\n<<<<<<< SEARCH\n{key_before.rstrip()}\n=======\n{key_after.rstrip()}\n>>>>>>> REPLACE\n```\n"
+                      f"inventory.mjs\n```javascript\n<<<<<<< SEARCH\n{search}\n=======\n{inventory_after}\n>>>>>>> REPLACE\n```")
+            with patch.object(socket.socket, "connect", side_effect=AssertionError("Unexpected network")), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                result = adapter.edit(root, state, "Apply these scoped edits", blocks)
+            self.assertEqual(len(result["model_calls"]), 1)
+            self.assertIs(result["models_evaluated"], False)
+            self.assertEqual((root / "keys.mjs").read_text(), key_after)
+            if malformed:
+                self.assertIs(result["completed"], False)
+                self.assertGreater(result["application"]["malformed_responses"], 0)
+                self.assertIs(result["application"]["reflection_pending"], True)
+                self.assertEqual((root / "inventory.mjs").read_text(), inventory_before)
+                self.assertEqual(result["application"]["changed_files"], ["keys.mjs"])
+            else:
+                self.assertIs(result["completed"], True)
+                self.assertEqual(result["application"]["malformed_responses"], 0)
+                self.assertIs(result["application"]["reflection_pending"], False)
+                self.assertEqual(set(result["application"]["changed_files"]), {"keys.mjs", "inventory.mjs"})
+
+    def test_mixed_matched_and_unmatched_blocks_cannot_report_completed(self):
+        self.mixed_blocks(True)
+
+    def test_all_matching_blocks_report_the_actual_changed_files(self):
+        self.mixed_blocks(False)
+
     def test_real_aider_applies_known_diff_offline(self):
         self.assertIs(self.exercise("positive")["completed"], True)
 

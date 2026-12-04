@@ -73,7 +73,7 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
     models.MODEL_SETTINGS.insert(0, models.ModelSettings(name=model_name, edit_format="diff", use_repo_map=False,
                                                        streaming=False))
     model = models.Model(model_name, weak_model=model_name, editor_model=False)
-    calls, denied = [], []
+    calls, denied, declared = [], [], []
     def completion(messages, functions=None, stream=False, temperature=None):
         if calls or functions is not None or stream is not False:
             raise ValueError("Only one plain-text completion is allowed per Aider invocation")
@@ -111,6 +111,7 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
             if path not in NAMES:
                 denied.append(path if path is not None else "shell_block")
                 raise ValueError("Aider response declared an excluded edit or shell block")
+            declared.append(path)
         return hashlib.sha1(body), litellm.ModelResponse(**data)
     # Aider retains its prompts, diff parsing and application. This transport
     # adapter bypasses provider routing/retries and addresses only local Qwen.
@@ -134,10 +135,27 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
     result = {"version": VERSION, "edit_format": "diff", "sampling_profile": sampling_profile, "model_profile": model_profile, "model_alias": alias, "models_evaluated": fixture_response is None,
               "model_calls": calls, "denied_edits": denied, "worker_connected": False,
               "automatic_coding_enabled": False}
+    before = {name: digest((root / name).read_bytes()) for name in sorted(NAMES)}
     previous = Path.cwd()
     try:
         os.chdir(root)
         coder.run(with_message=message, preproc=False)
+        # Aider can catch an application error and return normally after a
+        # partially applied multi-block response. A completed HTTP call is not
+        # evidence that all declared edits were applied.
+        result["application"] = {
+            "malformed_responses": coder.num_malformed_responses,
+            "reflection_pending": bool(coder.reflected_message),
+            "error": str(coder.reflected_message or "")[:1200],
+            "reported_edited_files": sorted(coder.aider_edited_files or []),
+            "declared_edit_paths": list(declared),
+            "changed_files": [name for name in sorted(NAMES)
+                              if digest((root / name).read_bytes()) != before[name]],
+        }
+        if coder.num_malformed_responses or coder.reflected_message:
+            raise ValueError("Aider reported an edit application failure; partial workspace retained as failed evidence")
+        if not declared or not result["application"]["changed_files"]:
+            raise ValueError("No declared edit was applied; no additional completion allowed")
         if len(calls) != 1 or "response_sha256" not in calls[0]:
             raise ValueError("Aider did not produce one complete local model call")
         if denied: raise ValueError("Out-of-scope edit was rejected")

@@ -57,3 +57,9 @@ Primary identities and API implementation:
 - https://github.com/Aider-AI/aider/blob/a4be6ccd87ebaa59b361f3f028d116ce1761b626/aider/coders/editblock_coder.py
 
 CODER-51 prepares one fixed publisher-style sampler comparison using the qualified image and unchanged oracle; see [SAMPLING_COMPARISON.md](SAMPLING_COMPARISON.md). Its actual Fedora result remains pending.
+
+## Edit-application receipt audit
+
+An offline actual-package reproduction found that Aider can partially apply a multi-block response, set `num_malformed_responses`/`reflected_message`, then return normally because the adapter permits zero autonomous reflections. The old wrapper treated that normal return plus a complete model response as `completed=true`. This flag did not prove that every declared block applied; `aider_edited_files` can also contain a failed path. Independent host behavioral checks still rejected failed candidates.
+
+The wrapper now rejects Aider application errors, pending reflection and no-op/no-declared-edit responses before reporting completion. It records malformed-response count, reflection status, bounded error, declared paths, Aider-reported paths and actual changed files. The host checks successful application evidence as well. Partial files remain only in the failed isolated workspace; there is no rollback/retry/model generation added by this change. Actual-package offline regression cases prove that one matching plus one unmatched block is rejected with one model-fixture completion, and that two matching scoped blocks succeed with the actual changed-file list. All 109 local checks passed in the pinned Aider environment; default host Python skips seven package-specific checks. These are offline component checks, not a new coding result. Inspect CODER-52's saved artifacts before attributing any of its failures to this reporting bug. Existing failed scores remain failed.

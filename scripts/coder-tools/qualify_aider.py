@@ -114,6 +114,14 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
             or receipt.get("model_profile") != model_profile or receipt.get("model_alias") != alias
             or request.get("model") != alias or request.get("max_tokens") != 3072):
         raise ValueError("Aider sampler request differs from its declared profile")
+    if receipt.get("completed") is True:
+        application = receipt.get("application", {})
+        if (type(application.get("malformed_responses")) is not int or application["malformed_responses"] != 0
+                or application.get("reflection_pending") is not False
+                or not application.get("declared_edit_paths") or not application.get("changed_files")
+                or any(name not in aider_adapter.NAMES for name in
+                       [*application["declared_edit_paths"], *application["changed_files"]])):
+            raise ValueError("Aider completion lacks successful edit-application evidence")
     if fixture:
         if receipt.get("fixture") != fixture or receipt.get("fixture_passed") is not True or receipt.get("models_evaluated") is not False:
             raise ValueError("Aider offline fixture did not pass")
