@@ -81,8 +81,8 @@ class Tools:
 
 
 class Containers:
-    def __init__(self, base, work, tool_directory):
-        self.session = isolation.Session(base, work, owner="coder-source-gate-45")
+    def __init__(self, base, work, tool_directory, *, timeout_seconds=2700):
+        self.session = isolation.Session(base, work, owner="coder-source-gate-45", timeout_seconds=timeout_seconds)
         self.work, self.tools, self.counter = work, tool_directory, 0
         self.config = work / "scan-policy.toml"
         self.config.write_text(SCANNER_CONFIG)

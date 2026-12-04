@@ -79,7 +79,10 @@ def verify_isolation(info, *, image, network, memory, cpus, mounts, uid):
 
 
 class Session:
-    def __init__(self, base, work, owner="coder-model-tools-44"):
+    def __init__(self, base, work, owner="coder-model-tools-44", *, timeout_seconds=2700):
+        if type(timeout_seconds) is not int or timeout_seconds not in (2700, 9000):
+            raise ValueError("Unknown bounded evaluation duration")
+        self.timeout_seconds = timeout_seconds
         self.base, self.work, self.owned = base, work, []
         self.owner = owner
         self.label = "bmc.owner=" + owner
@@ -92,8 +95,8 @@ class Session:
         foundation.guard(self.base)
         if self.source_guard is not None:
             self.source_guard()
-        if time.monotonic() - self.started > 2700:
-            raise TimeoutError("Evaluation exceeded 45 minutes; no acceptance receipt")
+        if time.monotonic() - self.started > self.timeout_seconds:
+            raise TimeoutError("Evaluation exceeded its fixed time budget; no acceptance receipt")
 
     def create(self, suffix, image, options, command, *, network="none", memory=2*1024**3,
                cpus=2, mounts=None, uid=None):

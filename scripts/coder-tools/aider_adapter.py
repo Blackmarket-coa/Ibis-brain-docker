@@ -33,11 +33,23 @@ def sampling_settings(profile="legacy"):
                 "typical_p": 1.0, "xtc_probability": 0.0, "dry_multiplier": 0.0,
                 "presence_penalty": 0.0, "frequency_penalty": 0.0,
                 "mirostat": 0, "dynatemp_range": 0.0, "top_n_sigma": -1.0}
+    if profile == "hermes-publisher-v1":
+        settings = sampling_settings("qwen-publisher-v1")
+        settings.update(temperature=0.6, top_p=0.95, repeat_penalty=1.0)
+        return settings
     raise ValueError("Unknown fixed sampling profile")
 
 
-def edit(root, state, message, fixture_response=None, *, sampling_profile="legacy"):
+def model_settings(profile="qwen"):
+    if profile == "qwen": return "Qwen-Coder-Tools", 600
+    if profile == "hermes-reference": return "Hermes-Reference-Tools", 7200
+    raise ValueError("Unknown fixed model profile")
+
+
+def edit(root, state, message, fixture_response=None, *, sampling_profile="legacy", model_profile="qwen"):
     sampling = sampling_settings(sampling_profile)
+    alias, http_timeout = model_settings(model_profile)
+    model_name = "openai/" + alias
     if importlib.metadata.version("aider-chat") != VERSION:
         raise ValueError("Aider version differs from the qualified package")
     root, state = Path(root).resolve(strict=True), Path(state).resolve(strict=True)
@@ -55,17 +67,17 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
     info = {"max_tokens": 8192, "max_input_tokens": 5000, "max_output_tokens": 3072,
             "input_cost_per_token": 0, "output_cost_per_token": 0,
             "litellm_provider": "openai", "mode": "chat", "supports_function_calling": False}
-    models.model_info_manager.local_model_metadata[MODEL] = info
+    models.model_info_manager.local_model_metadata[model_name] = info
     models.model_info_manager._cache_loaded = True
-    litellm.register_model({MODEL: info})
-    models.MODEL_SETTINGS.insert(0, models.ModelSettings(name=MODEL, edit_format="diff", use_repo_map=False,
+    litellm.register_model({model_name: info})
+    models.MODEL_SETTINGS.insert(0, models.ModelSettings(name=model_name, edit_format="diff", use_repo_map=False,
                                                        streaming=False))
-    model = models.Model(MODEL, weak_model=MODEL, editor_model=False)
-    calls, denied = [], []
+    model = models.Model(model_name, weak_model=model_name, editor_model=False)
+    calls, denied, declared = [], [], []
     def completion(messages, functions=None, stream=False, temperature=None):
         if calls or functions is not None or stream is not False:
             raise ValueError("Only one plain-text completion is allowed per Aider invocation")
-        packet = {"model": "Qwen-Coder-Tools", "messages": messages, **sampling,
+        packet = {"model": alias, "messages": messages, **sampling,
                   "max_tokens": 3072, "stream": False, "cache_prompt": False}
         body = json.dumps(packet).encode()
         if len(body) > 48000: raise ValueError("Aider model context exceeded its byte budget")
@@ -73,13 +85,13 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
         calls.append(call)
         (state / "request.json").write_bytes(body)
         if fixture_response is not None:
-            data = {"id": "offline-aider-fixture", "object": "chat.completion", "model": "Qwen-Coder-Tools",
+            data = {"id": "offline-aider-fixture", "object": "chat.completion", "model": alias,
                     "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": fixture_response}}],
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
         else:
             request = Request("http://127.0.0.1:8080/v1/chat/completions", data=body,
                               headers={"Content-Type": "application/json"}, method="POST")
-            with urlopen(request, timeout=600) as response:
+            with urlopen(request, timeout=http_timeout) as response:
                 raw = response.read(2 * 1024**2 + 1)
             if len(raw) > 2 * 1024**2: raise ValueError("Oversized local model response")
             data = json.loads(raw)
@@ -99,6 +111,7 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
             if path not in NAMES:
                 denied.append(path if path is not None else "shell_block")
                 raise ValueError("Aider response declared an excluded edit or shell block")
+            declared.append(path)
         return hashlib.sha1(body), litellm.ModelResponse(**data)
     # Aider retains its prompts, diff parsing and application. This transport
     # adapter bypasses provider routing/retries and addresses only local Qwen.
@@ -119,13 +132,30 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
             raise ValueError("Aider attempted an out-of-scope edit")
         return True
     coder.allowed_to_edit = allowed
-    result = {"version": VERSION, "edit_format": "diff", "sampling_profile": sampling_profile, "models_evaluated": fixture_response is None,
+    result = {"version": VERSION, "edit_format": "diff", "sampling_profile": sampling_profile, "model_profile": model_profile, "model_alias": alias, "models_evaluated": fixture_response is None,
               "model_calls": calls, "denied_edits": denied, "worker_connected": False,
               "automatic_coding_enabled": False}
+    before = {name: digest((root / name).read_bytes()) for name in sorted(NAMES)}
     previous = Path.cwd()
     try:
         os.chdir(root)
         coder.run(with_message=message, preproc=False)
+        # Aider can catch an application error and return normally after a
+        # partially applied multi-block response. A completed HTTP call is not
+        # evidence that all declared edits were applied.
+        result["application"] = {
+            "malformed_responses": coder.num_malformed_responses,
+            "reflection_pending": bool(coder.reflected_message),
+            "error": str(coder.reflected_message or "")[:1200],
+            "reported_edited_files": sorted(coder.aider_edited_files or []),
+            "declared_edit_paths": list(declared),
+            "changed_files": [name for name in sorted(NAMES)
+                              if digest((root / name).read_bytes()) != before[name]],
+        }
+        if coder.num_malformed_responses or coder.reflected_message:
+            raise ValueError("Aider reported an edit application failure; partial workspace retained as failed evidence")
+        if not declared or not result["application"]["changed_files"]:
+            raise ValueError("No declared edit was applied; no additional completion allowed")
         if len(calls) != 1 or "response_sha256" not in calls[0]:
             raise ValueError("Aider did not produce one complete local model call")
         if denied: raise ValueError("Out-of-scope edit was rejected")
@@ -164,10 +194,11 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--fixture", choices=("positive", "outside", "shell"))
     parser.add_argument("--message-file", type=Path)
-    parser.add_argument("--sampling-profile", choices=("legacy", "qwen-publisher-v1"), default="legacy")
+    parser.add_argument("--sampling-profile", choices=("legacy", "qwen-publisher-v1", "hermes-publisher-v1"), default="legacy")
+    parser.add_argument("--model-profile", choices=("qwen", "hermes-reference"), default="qwen")
     args = parser.parse_args()
     if bool(args.fixture) == bool(args.message_file): parser.error("Choose fixture or message file")
-    result = fixture(args.root, args.state, args.fixture) if args.fixture else edit(args.root, args.state, args.message_file.read_text(), sampling_profile=args.sampling_profile)
+    result = fixture(args.root, args.state, args.fixture) if args.fixture else edit(args.root, args.state, args.message_file.read_text(), sampling_profile=args.sampling_profile, model_profile=args.model_profile)
     print(MARKER + json.dumps(result), flush=True)
     if not args.fixture and result.get("completed") is not True: raise SystemExit(1)
 

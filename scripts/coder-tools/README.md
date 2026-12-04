@@ -46,3 +46,11 @@ Primary sources:
 ## Fixed sampler follow-up
 
 CODER-50 qualified Aider but both Qwen candidates passed only 2/10 groups. [CODER-51](SAMPLING_COMPARISON.md) reuses that image for one fixed publisher-style sampling comparison; its Fedora outcome remains pending. No broader worker is enabled.
+
+## Existing-model reference
+
+CODER-51 applied the requested sampler but its two candidates passed 2/10 and 4/10 groups; review rejected the patch and cleanup passed. [CODER-52](HERMES_REFERENCE.md) prepares one existing-Hermes candidate followed by serial Qwen review. Its Fedora outcome remains pending; it enables no coding worker.
+
+## Application receipt correction
+
+CODER-52 completed at 5/10 groups, review requested changes and owned cleanup passed. An actual-package offline audit separately reproduced a partial-edit reporting bug; the adapter now rejects Aider application errors and records actual changed files. All 109 local checks passed. Whether the saved Hermes attempt hit that bug still requires artifact inspection; no new inference is requested.

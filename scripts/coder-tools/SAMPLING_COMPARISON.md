@@ -35,3 +35,11 @@ Primary references:
 - [Actual pinned default sampler chain](https://github.com/ggml-org/llama.cpp/blob/918fe468d/common/common.h)
 - [Effective task-parameter serialization](https://github.com/ggml-org/llama.cpp/blob/918fe468d/tools/server/server-task.cpp)
 - [Current/previous task slot serialization](https://github.com/ggml-org/llama.cpp/blob/918fe468d/tools/server/server-context.cpp)
+
+## Completed Fedora result — December 3, 2026
+
+CODER-51 at commit `75105e6b8b0d66af509f8169014eb768210afd6b` completed in `coder-tools/sampling-comparison.apjvv1cg`, nested comparison `comparison.9jjrdcff`. All three reused-image offline adapter fixtures and both reference controls passed. Both actual author completions had verified effective sampler parameters, including temperature ~0.7, top-p ~0.8, top-k 20, repetition penalty ~1.05, context-wide repetition window and 3072 output budget. The settings were applied; this attempt still failed.
+
+Candidate 1 passed 2/10 groups (invalid quantities and rollback interleaving). Keys collided, concurrent inventory allocation failed, and six groups stopped at unfrozen receipts. Candidate 2 passed 4/10 (invalid quantities, transient retry, rollback interleaving, validation/bounds). It still had tuple collisions, incorrect stock conservation, duplicate consumption, accepted pending conflicts, rejected owner-isolation reservations and differing sequential receipt data. The reviewer returned `needs_changes`. The declared two-candidate budget ended the run. Actual generation and owned-container cleanup were recorded; coding remained paused. No unrevealed candidate sequence passed or broad coding qualification was established. Preserve the separate CODER-48/49/50 failures.
+
+The next bounded existing-model reference is documented in [HERMES_REFERENCE.md](HERMES_REFERENCE.md); it does not extend CODER-51's retry budget.
