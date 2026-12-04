@@ -119,6 +119,7 @@ def main(*, scoped=False):
             result["files"] = {str(p.relative_to(work)): sha(p.read_bytes()) for p in work.rglob("*")
                                if p.is_file() and not p.is_symlink()}
             (work / "manifest.json").write_text(json.dumps(result, indent=2) + "\n")
+        if result.get("error"): print("Failure:", result["error"], flush=True)
         print("Manifest:", work / "manifest.json", flush=True)
         print("Coding remains paused. No model weights, application repositories or production services changed.", flush=True)
         if not result["passed"]: raise SystemExit(code + " FAILED: inspect the offline component receipt")

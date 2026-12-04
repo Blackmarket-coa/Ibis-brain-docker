@@ -68,6 +68,7 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
     if not fixture and (engine not in session.owned or message.is_symlink() or not message.is_file()
             or message.resolve(strict=True) != message or not message.is_relative_to(session.work)):
         raise ValueError("Model edit requires an owned engine and owned regular message file")
+    source_before = {name: sha(file_bytes(root, name)) for name in aider_adapter.NAMES}
     state.mkdir()
     mounts = {"/work": (str(root), False), "/state": (str(state), True), "/runner.py": (str(script), False)}
     for name in sorted(aider_adapter.NAMES):
@@ -134,8 +135,25 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
             raise ValueError("Aider offline fixture did not pass")
     elif receipt.get("completed") is not True or receipt.get("models_evaluated") is not True or receipt.get("denied_edits"):
         raise ValueError("Actual Aider edit did not complete within its scope")
-    if writable_file is not None and any(name != writable_file for name in [*receipt.get("application", {}).get("changed_files", []), *receipt.get("application", {}).get("declared_edit_paths", [])]):
-        raise ValueError("Adapter addressed a file outside its stage scope")
+    if writable_file is not None:
+        application = receipt.get("application", {})
+        changed = sorted(name for name in aider_adapter.NAMES if sha(file_bytes(root, name)) != source_before[name])
+        if (any(name != writable_file for name in changed)
+                or receipt.get("observed_changed_files") != changed
+                or any(name != writable_file for name in application.get("changed_files", []))):
+            raise ValueError("Adapter changed a file outside its stage scope or reported inconsistent changes")
+        declarations = [*receipt.get("declared_edit_paths", []), *application.get("declared_edit_paths", [])]
+        if any(name != writable_file for name in declarations):
+            # The negative offline fixture must retain its forbidden declaration
+            # as evidence of rejection. It is not a successful model edit.
+            expected_denial = (fixture == "scoped-reject" and writable_file == "keys.mjs"
+                and receipt.get("completed") is False and receipt.get("models_evaluated") is False
+                and receipt.get("denied_edits") == ["inventory.mjs"]
+                and receipt.get("declared_edit_paths") == ["keys.mjs", "inventory.mjs"]
+                and application.get("declared_edit_paths") == receipt["declared_edit_paths"]
+                and application.get("changed_files", []) == [] and changed == [])
+            if not expected_denial:
+                raise ValueError("Adapter addressed a file outside its stage scope")
     return receipt
 
 
