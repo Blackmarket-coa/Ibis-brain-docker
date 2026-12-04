@@ -66,3 +66,7 @@ CODER-53 passed all five corrected-application cases on Fedora without inference
 ## Corrected one-file Aider context
 
 CODER-54 stopped during identity application without a graded candidate. Docker restricted writes, but the harness incorrectly labeled all three files editable to Aider. [CODER-55](AIDER_SCOPED_QUALIFICATION.md) aligns editable/read-only API context, CLI and mounts, rejects the entire mixed-scope response before writes, and combines seven offline cases with a separate kernel probe. All 127 local checks pass (115 pass/12 skips on plain host Python). Fedora acceptance is pending. No additional model call or worker enablement is requested; prior failures and both pauses remain.
+
+## Offline rejection-fixture host validation
+
+CODER-55 logged six Fedora fixture passes, then failed before the cross-scope case was reported. Local driver-level reproduction shows its expected rejection was incorrectly classified as an out-of-scope successful edit. The corrected driver accepts only the exact unchanged synthetic denial, independently hashes source bytes and still rejects real changes/author failures. All 130 local checks pass (115 pass/15 skips on plain host). The guarded CODER-55R retry remains offline, requires the prior saved error to match and preserves the original attempt. See [scope qualification](AIDER_SCOPED_QUALIFICATION.md).

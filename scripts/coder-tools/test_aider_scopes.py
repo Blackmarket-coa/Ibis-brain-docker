@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import importlib.metadata
 import io
 import json
@@ -55,6 +56,69 @@ class ActualScopeTests(unittest.TestCase):
         self.assertIn('inventory.mjs', receipt['denied_edits'])
         self.assertEqual(receipt['declared_edit_paths'], ['keys.mjs', 'inventory.mjs'])
         self.assertEqual(len(receipt['model_calls']), 1)
+
+    def replay_driver(self, kind, *, tamper=None, author=False):
+        # Run the real pinned Aider API once, then replay its retained transport
+        # through the host driver with Docker process/inspection mocked only.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp); root = work / 'source'; root.mkdir()
+            fixture_state = work / 'fixture-state'; fixture_state.mkdir()
+            for name, text in BASELINE.items(): (root / name).write_text(text)
+            with patch.object(socket.socket, 'connect', side_effect=AssertionError('Unexpected network')), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                receipt = adapter.fixture(root, fixture_state, kind, editable_file='keys.mjs')
+            resulting = {name: (root / name).read_bytes() for name in BASELINE}
+            packet = copy.deepcopy(receipt)
+            for name, text in BASELINE.items(): (root / name).write_text(text)
+            state = work / 'state'
+            message = work / 'message.txt'; message.write_text('Only edit keys.mjs')
+            if author:
+                packet['models_evaluated'] = True
+                packet['model_calls'][0]['transport'] = 'private_loopback_http'
+            class Session:
+                owned = ['owned-engine'] if author else []
+                def create(self, *args, **kwargs):
+                    for name in ('request.json', 'response.json'):
+                        (state / name).write_bytes((fixture_state / name).read_bytes())
+                    for name, data in resulting.items(): (root / name).write_bytes(data)
+                    if tamper is not None: tamper(packet, root)
+                    return 'adapter-container'
+                def wait(self, process, timeout): pass
+            session = Session(); session.work = work
+            class Process:
+                def __init__(self, args, *, stdout, stderr):
+                    stdout.write((adapter.MARKER + json.dumps(packet) + '\n').encode()); stdout.flush()
+                def poll(self): return 0
+            def docker(*args):
+                if args[0] == 'inspect':
+                    return json.dumps([{'State': {'Running': False, 'OOMKilled': False, 'ExitCode': 0}}])
+                if args[0] == 'stop': return ''
+                raise AssertionError('Unexpected Docker action')
+            with patch.object(qualify_aider.sp, 'Popen', Process), patch.object(qualify_aider.isolation, 'docker', docker):
+                result = qualify_aider.run_adapter(session, 'unused', root, state, Path(adapter.__file__),
+                    'probe', fixture=None if author else kind, message=message if author else None,
+                    engine='owned-engine' if author else None, writable_file='keys.mjs')
+            application.verify_fixture(kind, result, root)
+            return result
+
+    def test_host_driver_accepts_actual_expected_rejection_receipt(self):
+        result = self.replay_driver('scoped-reject')
+        self.assertFalse(result['completed'])
+        self.assertEqual(result['denied_edits'], ['inventory.mjs'])
+        self.assertEqual(result['observed_changed_files'], [])
+
+    def test_host_driver_accepts_actual_selected_file_success(self):
+        self.assertTrue(self.replay_driver('scoped-positive')['completed'])
+
+    def test_host_driver_still_rejects_source_changes_forged_claims_and_author_denials(self):
+        def changed_source(packet, root): (root / 'inventory.mjs').write_text('forbidden change')
+        def changed_claim(packet, root): packet['observed_changed_files'] = ['inventory.mjs']
+        def missing_denial(packet, root): packet['denied_edits'] = []
+        def hidden_declaration(packet, root): packet['application']['declared_edit_paths'].append('outside.mjs')
+        for tamper in (changed_source, changed_claim, missing_denial, hidden_declaration):
+            with self.subTest(tamper=tamper.__name__), self.assertRaises(ValueError):
+                self.replay_driver('scoped-reject', tamper=tamper)
+        with self.assertRaisesRegex(ValueError, 'Actual Aider edit did not complete'):
+            self.replay_driver('scoped-reject', author=True)
 
     def test_fuzzy_retargeting_cannot_reach_readonly_file(self):
         with tempfile.TemporaryDirectory() as tmp:
