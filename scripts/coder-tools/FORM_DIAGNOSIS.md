@@ -27,3 +27,7 @@ python3 -B -u scripts/coder-tools/qualify_form_diagnosis.py \
 ```
 
 Local validation: 214 tests ran, 199 passed and 15 pinned-package checks skipped. Ten new checks execute trusted behavioral reproductions and the actual worker/diagnostic recipe, verify capabilities and probe/reference truth, distinguish negative-only scores from acceptance, bind source/report/oracle/review provenance, reject tampering, enforce duplicate prevention and stop on control/cleanup failures. A trusted local reproduction moves from 1/8 to 7/8 with the API exposed; **the exact saved-byte Fedora replay remains pending**. Local Docker lifecycle tests use controlled fixtures. Original task/oracle/runtime/editor source files and pins remain unchanged.
+
+## Actual Fedora result — audit completed
+
+The owner supplied the completed CODER-62 log at pin `065329fe2508667c53d9aa5f9951a48b753fa209`, evidence `coder-tools/form-diagnosis.x5o9ysoe/manifest.json`. The pinned audit passed, confirming both reference profiles and the required 1/8 historical versus 7/8 diagnostic score patterns for both exact unchanged saved sources, plus capability/probe truth. The candidates remain rejected; TextDecoder exposure was diagnostic only and no model ran or source/installed runtime changed. Preserve this completed audit and its marker. [CODER-63](RECORD_RUNTIME.md) prepares explicit future capability contracts and bounded exception observations without changing historical acceptance.
