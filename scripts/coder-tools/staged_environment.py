@@ -17,16 +17,18 @@ def qualified_application(base, path):
         raise ValueError("Application receipt is outside coder-tools")
     raw = reuse.read_artifact(root, "manifest.json"); value = json.loads(raw)
     expected_adapter = sha(Path(aider_adapter.__file__).read_bytes())
-    if (value.get("stage") != "aider-application-receipt-offline" or value.get("passed") is not True
+    scoped = value.get("stage") == "aider-scoped-application-receipt-offline"
+    expected_cases = application.SCOPED_FIXTURES if scoped else application.FIXTURES
+    if (value.get("stage") not in ("aider-application-receipt-offline", "aider-scoped-application-receipt-offline") or value.get("passed") is not True
             or value.get("models_evaluated") is not False or value.get("owned_containers_cleaned") is not True
             or value.get("worker_connected") is not False or value.get("automatic_coding_enabled") is not False
             or value.get("image") != reuse.IMAGE or value.get("adapter_sha256") != expected_adapter
             or value.get("files", {}).get("aider_adapter.py") != expected_adapter):
-        raise ValueError("Expected the successful CODER-53 receipt for this exact adapter/image")
+        raise ValueError("Expected a successful offline application receipt for this exact adapter/image")
     entries = value.get("fixtures", [])
-    if (not isinstance(entries, list) or len(entries) != 5
-            or {e.get("host", {}).get("fixture") for e in entries} != set(application.FIXTURES)):
-        raise ValueError("The five qualified application cases are incomplete")
+    if (not isinstance(entries, list) or len(entries) != len(expected_cases)
+            or {e.get("host", {}).get("fixture") for e in entries} != set(expected_cases)):
+        raise ValueError("The required qualified application cases are incomplete")
     names = ["aider_adapter.py"]
     for entry in entries:
         kind = entry["host"]["fixture"]
@@ -44,8 +46,58 @@ def qualified_application(base, path):
         for field, file in (("request_sha256", "request.json"), ("response_sha256", "response.json")):
             if call.get(field) != sha(reuse.read_artifact(root, kind + "/state/" + file)):
                 raise ValueError("Application fixture transport hashes differ")
+    if scoped:
+        kernel = value.get("kernel_probe", {})
+        if (kernel.get("selected_write_succeeded") is not True or kernel.get("other_write_rejected") is not True
+                or kernel.get("models_evaluated") is not False or kernel.get("all_source_unchanged") is not True):
+            raise ValueError("Scoped component lacks the independent kernel probe")
+        probe = reuse.read_artifact(root, "kernel-probe/receipt.json")
+        if sha(probe) != value["files"].get("kernel-probe/receipt.json") or json.loads(probe) != kernel:
+            raise ValueError("Kernel probe receipt changed")
     return {"path": str(path), "sha256": sha(raw), "adapter_sha256": expected_adapter,
-            "image": reuse.IMAGE, "models_evaluated": False, "fixture_count": 5}
+            "image": reuse.IMAGE, "models_evaluated": False, "fixture_count": len(expected_cases)}
+
+
+KERNEL_SCRIPT = r"""
+const fs = require('node:fs');
+const key = '/work/keys.mjs';
+fs.writeFileSync(key, fs.readFileSync(key));
+let rejected = false;
+try { fs.writeFileSync('/work/inventory.mjs', 'this write must fail'); }
+catch (error) { if (error.code !== 'EROFS') throw error; rejected = true; }
+if (!rejected) throw new Error('Read-only source accepted a write');
+console.log(JSON.stringify({selected_write_succeeded: true, other_write_rejected: true, code: 'EROFS'}));
+"""
+
+
+def kernel_probe(session, directory):
+    import subprocess as sp
+    directory.mkdir(); root = directory / "source"; root.mkdir()
+    for name, text in BASELINE.items(): (root / name).write_text(text)
+    mounts = {"/work": (str(root), False), "/work/keys.mjs": (str(root / "keys.mjs"), True)}
+    options = []
+    for target, (source, writable) in mounts.items():
+        options += ["--mount", f"type=bind,src={source},dst={target}" + ("" if writable else ",readonly")]
+    identifier = session.create("kernel-probe", isolation.NODE, options, ["node", "-e", KERNEL_SCRIPT], mounts=mounts)
+    process = None
+    try:
+        with (directory / "stdout.log").open("wb") as out, (directory / "stderr.log").open("wb") as err:
+            process = sp.Popen(["docker", "start", "--attach", identifier], stdout=out, stderr=err)
+            session.wait(process, 60)
+        state = json.loads(isolation.docker("inspect", identifier))[0]["State"]
+        result = json.loads((directory / "stdout.log").read_text())
+        if (state["Running"] or state.get("OOMKilled") or state["ExitCode"] != 0
+                or result != {"selected_write_succeeded": True, "other_write_rejected": True, "code": "EROFS"}
+                or any(file_bytes(root, name) != text.encode() for name, text in BASELINE.items())):
+            raise ValueError("Independent kernel scope proof failed")
+        result.update(models_evaluated=False, all_source_unchanged=True)
+        (directory / "receipt.json").write_text(json.dumps(result, indent=2))
+        print("PASS: trusted kernel probe can write selected file and rejects other-file write", flush=True)
+        return result
+    finally:
+        isolation.docker("stop", "-t", "3", identifier)
+        if process is not None and process.poll() is None:
+            process.kill(); process.wait(timeout=5)
 
 
 def scope_probes(base, work, image, script):
@@ -53,41 +105,17 @@ def scope_probes(base, work, image, script):
     session = isolation.Session(base, directory, owner="coder-stage-scope-54-" + work.name.rsplit(".", 1)[-1])
     result = {"passed": False, "models_evaluated": False}
     try:
-        positive = directory / "positive"; positive.mkdir(); root = positive / "source"; root.mkdir()
-        for name, text in BASELINE.items(): (root / name).write_text(text)
-        receipt = qualify_aider.run_adapter(session, image, root, positive / "state", script,
-            "positive", fixture="positive", writable_file="keys.mjs")
-        result["positive"] = application.verify_fixture("positive", receipt, root)
-        negative = directory / "readonly"; negative.mkdir(); root = negative / "source"; root.mkdir()
-        for name, text in BASELINE.items(): (root / name).write_text(text)
-        rejected = False
-        try:
-            # The fixed positive completion tries keys.mjs while only inventory
-            # is writable. Aider may report both paths; bytes/OS rejection decide.
-            qualify_aider.run_adapter(session, image, root, negative / "state", script,
-                "readonly", fixture="positive", writable_file="inventory.mjs")
-        except ValueError:
-            rejected = True
-        receipt = json.loads(reuse.read_artifact(directory, "readonly/state/adapter-receipt.json"))
-        app = receipt.get("application", {})
-        logs = "\n".join(reuse.read_artifact(directory, "readonly/state/" + name).decode(errors="replace")
-                         for name in ("stdout.log", "stderr.log"))
-        message = (app.get("error", "") + "\n" + receipt.get("error", "") + "\n" + logs).lower()
-        calls = receipt.get("model_calls", [])
-        if (not rejected or receipt.get("completed") is not False or receipt.get("models_evaluated") is not False
-                or app.get("changed_files") != []
-                or len(calls) != 1 or calls[0].get("transport") != "synthetic_fixture"
-                or not any(word in message for word in ("read-only", "permission denied"))
-                or any(file_bytes(root, name) != text.encode() for name, text in BASELINE.items())):
-            raise ValueError("One-file read-only denial was not established")
-        state = json.loads(isolation.docker("inspect", session.owned[-1]))[0]["State"]
-        if state["Running"] or state.get("OOMKilled") or state["ExitCode"] != 1:
-            raise ValueError("Read-only fixture did not exit with the expected rejection")
-        result["readonly"] = {"rejected": True, "all_source_unchanged": True,
-                              "filesystem_denial_observed": True, "models_evaluated": False}
+        for kind in ("scoped-positive", "scoped-reject"):
+            selected = directory / kind; selected.mkdir(); root = selected / "source"; root.mkdir()
+            for name, text in BASELINE.items(): (root / name).write_text(text)
+            receipt = qualify_aider.run_adapter(session, image, root, selected / "state", script,
+                kind, fixture=kind, writable_file="keys.mjs")
+            result[kind] = application.verify_fixture(kind, receipt, root)
+        result["kernel"] = kernel_probe(session, directory / "kernel-probe")
         result["passed"] = True
     finally:
         session.close()
+        result["owned_containers_cleaned"] = True
         (directory / "receipt.json").write_text(json.dumps(result, indent=2))
-    print("PASS: one-file write scopes and kernel read-only rejection; no model call", flush=True)
+    print("PASS: Aider context, declared edits and kernel scopes agree; no model call", flush=True)
     return result
