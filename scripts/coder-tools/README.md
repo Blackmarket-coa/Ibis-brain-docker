@@ -78,3 +78,7 @@ CODER-55R passed both Fedora invocations: seven offline application cases and in
 ## Review-guided identity repair
 
 CODER-56 failed the identity check: validation was added but the ambiguous colon key remained. Its review rejected the patch and cleanup passed, although one inventory explanation was incorrect. [CODER-57](REVIEW_GUIDED_IDENTITY.md) binds that exact failed snapshot and review, reproduces the collision before model loading, then allows one keys-only repair completion with only the matching identity finding. It preserves prior attempts and explicitly separates identity repair from full-package readiness. All 147 local checks pass (132 pass/15 package skips on plain host). Actual Qwen/Fedora outcome remains pending; both workers remain paused.
+
+## Expanded identity audit
+
+CODER-57 passed its limited fixed checks, but the actual percent-substitution patch still collides for a literal `%3A` input. The original verifier missed that case; its identity inputs were identical across both sequences. [CODER-58](IDENTITY_AUDIT.md) binds and replays the saved patch against separate expanded edge/property checks, preserving the original results and requiring no model. All 156 local checks pass (141 pass/15 package skips on plain host). Actual Fedora replay is pending; the candidate and coding workers remain unqualified/paused.
