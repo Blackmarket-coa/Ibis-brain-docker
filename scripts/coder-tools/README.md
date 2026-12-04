@@ -70,3 +70,7 @@ CODER-54 stopped during identity application without a graded candidate. Docker 
 ## Offline rejection-fixture host validation
 
 CODER-55 logged six Fedora fixture passes, then failed before the cross-scope case was reported. Local driver-level reproduction shows its expected rejection was incorrectly classified as an out-of-scope successful edit. The corrected driver accepts only the exact unchanged synthetic denial, independently hashes source bytes and still rejects real changes/author failures. All 130 local checks pass (115 pass/15 skips on plain host). The guarded CODER-55R retry remains offline, requires the prior saved error to match and preserves the original attempt. See [scope qualification](AIDER_SCOPED_QUALIFICATION.md).
+
+## Qualified-scope workflow trial
+
+CODER-55R passed both Fedora invocations: seven offline application cases and independent kernel scope verification, with no model evaluated. Reuse `aider-scoped-application.j_8yo95e/manifest.json`. [CODER-56](QUALIFIED_STAGES.md) prepares a separate fixed-budget model trial and binds that receipt instead of repeating qualified setup. All 133 local checks pass (118 pass/15 skips on plain host). Its actual model outcome remains pending; previous failed attempts remain recorded and coding workers stay paused.
