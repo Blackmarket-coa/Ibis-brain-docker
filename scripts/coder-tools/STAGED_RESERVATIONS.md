@@ -40,6 +40,6 @@ The integration mistake was in the harness: Docker allowed only keys writes whil
 
 ## Next execution
 
-Run only the new offline [CODER-55 qualification](AIDER_SCOPED_QUALIFICATION.md). It performs no inference and does not connect any worker. A later assisted-model experiment needs a separately recorded budget and the exact new component receipt. The old CODER-54 command is intentionally omitted to avoid restarting a spent attempt.
+The offline [CODER-55R qualification](AIDER_SCOPED_QUALIFICATION.md) has now passed twice on Fedora. [CODER-56](QUALIFIED_STAGES.md) is a separate trial with its own fixed budget and the exact new component receipt. It reuses the seven offline cases/kernel proof rather than running them again. The old CODER-54 command remains omitted to avoid restarting a spent attempt. No worker is enabled.
 
 Local validation of the scope correction: 127 checks pass with pinned Aider 0.86.0, including actual request messages with editable/read-only content separated, mixed allowed/forbidden blocks rejected before all writes, fuzzy retarget rejection and receipt binding. Plain host Python passes 115 and skips 12 isolated-package checks. Fedora's seven container cases and independent kernel probe remain pending. The original host verifier, benchmark/reference sources, public contract, thresholds, model files and sampler have not been changed.

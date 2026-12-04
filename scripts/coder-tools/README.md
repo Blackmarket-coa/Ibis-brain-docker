@@ -12,7 +12,7 @@ This stage supplies three pinned tools in a dedicated AI directory, outside appl
 | Gitleaks | 8.30.1 Linux x86-64 archive, SHA-256 `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb` | Accept a clean fixture, detect a deterministic fake secret using a trusted added rule, and confirm redaction in JSON/stdout/stderr. This does not measure all built-in rules' coverage. |
 | Promptfoo | 0.126.0 official image, OCI index `sha256:e8b7d4e72b78e6b1d7903a22715f624d2cd2d08be06a69e5b2b64a3b0929bc66` | Offline Echo provider: accept the correct request argument and reject three incorrect shapes/values. No model is called or graded. |
 
-The official OCI index and the binary archive digests were retrieved from the publishers on December 2, 2026. The index includes an amd64 manifest `sha256:26def11a11832e9c22c64a792d0668a73f35dbad1568cd3c5a1b7cda5501b376`. Pinning records publisher artifact identity; it is not a claim that the artifacts are free of vulnerabilities. Retain tool licenses and the complete image identity. The runtime and transitive dependencies remain in the immutable selected image.
+The official OCI index and the binary archive digests were retrieved from the publishers on December 2, 2026. The index includes an amd64 manifest `sha256:26def11a11932e9c22c64a792d0668a73f35dbad1568cd3c5a1b7cda5501b376`. Pinning records publisher artifact identity; it is not a claim that the artifacts are free of vulnerabilities. Retain tool licenses and the complete image identity. The runtime and transitive dependencies remain in the immutable selected image.
 
 ## Install
 
@@ -70,3 +70,7 @@ CODER-54 stopped during identity application without a graded candidate. Docker 
 ## Offline rejection-fixture host validation
 
 CODER-55 logged six Fedora fixture passes, then failed before the cross-scope case was reported. Local driver-level reproduction shows its expected rejection was incorrectly classified as an out-of-scope successful edit. The corrected driver accepts only the exact unchanged synthetic denial, independently hashes source bytes and still rejects real changes/author failures. All 130 local checks pass (115 pass/15 skips on plain host). The guarded CODER-55R retry remains offline, requires the prior saved error to match and preserves the original attempt. See [scope qualification](AIDER_SCOPED_QUALIFICATION.md).
+
+## Qualified-scope workflow trial
+
+CODER-55R passed both Fedora invocations: seven offline application cases and independent kernel scope verification, with no model evaluated. Reuse `aider-scoped-application.j_8yo95e/manifest.json`. [CODER-56](QUALIFIED_STAGES.md) prepares a separate fixed-budget model trial and binds that receipt instead of repeating qualified setup. All 134 local checks pass (119 pass/15 skips on plain host). Its actual model outcome remains pending; previous failed attempts remain recorded and coding workers stay paused.

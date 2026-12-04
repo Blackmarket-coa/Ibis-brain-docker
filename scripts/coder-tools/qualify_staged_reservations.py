@@ -113,11 +113,14 @@ def evaluate(base, work, image, script, prior, navigation):
         evidence["files"] = {str(p.relative_to(work)): sha(p.read_bytes()) for p in work.rglob("*")
                              if p.is_file() and not p.is_symlink()}
         (work / "manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    if evidence.get("error"): print("Comparison failure:", evidence["error"], flush=True)
     print("Comparison manifest:", work / "manifest.json", flush=True)
     return evidence
 
 
-def main():
+def main(*, qualified_scope=False):
+    if type(qualified_scope) is not bool: raise ValueError("Invalid qualified-scope experiment mode")
+    code = "CODER-56" if qualified_scope else "CODER-54"
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--tool-receipt", type=Path, required=True)
@@ -129,15 +132,26 @@ def main():
     reuse.verify_oracle(Path(__file__).resolve().parent)
     prior = reuse.verified_prior(base, args.tool_receipt)
     component = environment.qualified_application(base, args.application_receipt)
+    if qualified_scope and component.get("fixture_count") != 7:
+        raise ValueError("CODER-56 requires the seven-case scoped receipt with verified kernel proof")
     navigation = contracts.prior_receipt(base, args.prior_receipt)
     def stop(signum, frame): raise KeyboardInterrupt("Staged experiment interrupted")
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     with (base / "fbm-coder-19/worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        work = Path(tempfile.mkdtemp(prefix="staged-reservations.", dir=base / "coder-tools"))
-        print("=== CODER-54: fixed three-stage Qwen development workflow ===", flush=True)
+        if qualified_scope:
+            once = base / "coder-tools/coder-56-once"
+            try: once.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError("CODER-56 already has a recorded attempt; inspect its evidence instead of relaunching") from None
+        work = Path(tempfile.mkdtemp(prefix="qualified-stages." if qualified_scope else "staged-reservations.", dir=base / "coder-tools"))
+        if qualified_scope:
+            (once / "attempt.json").write_text(json.dumps({"experiment": code, "evidence": str(work),
+                "component": component, "max_author_generations": 3, "max_review_generations": 1,
+                "max_repairs": 0}, indent=2) + "\n")
+        print("=== " + code + ": fixed three-stage Qwen development workflow ===", flush=True)
         print("Evidence:", work, flush=True)
-        result = {"stage": "staged-reservation-qualification", "passed": False,
+        result = {"stage": "staged-reservation-qualification", "experiment": code, "passed": False,
                   "component": component, "original_comparison": prior,
                   "models_evaluated": False, "worker_connected": False, "automatic_coding_enabled": False,
                   "scope": "Known task with human-authored decomposition and changed total generation budget",
@@ -146,7 +160,13 @@ def main():
         try:
             reuse.verify_image(json.loads(isolation.docker("image", "inspect", reuse.IMAGE))[0])
             script = work / "aider_adapter.py"; script.write_bytes(Path(adapter.__file__).read_bytes())
-            result["write_scope_probes"] = environment.scope_probes(base, work, reuse.IMAGE, script)
+            if qualified_scope:
+                result["write_scope_probes"] = {"passed": True, "models_evaluated": False,
+                    "reused_qualified_receipt": component,
+                    "scope": "Seven offline cases and kernel proof verified from retained artifacts"}
+                print("PASS: reused exact scoped adapter/image receipt and kernel proof; no setup repeated", flush=True)
+            else:
+                result["write_scope_probes"] = environment.scope_probes(base, work, reuse.IMAGE, script)
             result["owned_containers_cleaned"] = True
             directory = Path(tempfile.mkdtemp(prefix="comparison.", dir=work))
             result["comparison_directory"] = str(directory.relative_to(work))
@@ -164,10 +184,11 @@ def main():
             result["files"] = {str(p.relative_to(work)): sha(p.read_bytes()) for p in work.rglob("*")
                                if p.is_file() and not p.is_symlink()}
             (work / "manifest.json").write_text(json.dumps(result, indent=2) + "\n")
+        if result.get("error"): print("Failure:", result["error"], flush=True)
         print("Manifest:", work / "manifest.json", flush=True)
         print("Both coding pauses remain required; no model or image download/build, no worker enabled.", flush=True)
-        if not result["passed"]: raise SystemExit("CODER-54 FAILED: fixed stage budget ended; inspect saved evidence")
-        print("=== CODER-54 PASS: known-task staged workflow only; unseen-task acceptance still required ===", flush=True)
+        if not result["passed"]: raise SystemExit(code + " FAILED: fixed stage budget ended; inspect saved evidence")
+        print("=== " + code + " PASS: known-task staged workflow only; unseen-task acceptance still required ===", flush=True)
 
 
 if __name__ == "__main__": main()
