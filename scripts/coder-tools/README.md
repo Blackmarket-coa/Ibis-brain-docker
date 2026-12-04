@@ -82,3 +82,7 @@ CODER-56 failed the identity check: validation was added but the ambiguous colon
 ## Expanded identity audit
 
 CODER-57 passed its limited fixed checks, but the actual percent-substitution patch still collides for a literal `%3A` input. The original verifier missed that case; its identity inputs were identical across both sequences. [CODER-58](IDENTITY_AUDIT.md) binds and replays the saved patch against separate expanded edge/property checks, preserving the original results and requiring no model. All 156 local checks pass (141 pass/15 package skips on plain host). Actual Fedora replay is pending; the candidate and coding workers remain unqualified/paused.
+
+## Fresh CSV task
+
+CODER-58 completed on Fedora and confirmed that CODER-57's saved repair passed old fixed cases but failed expanded identity checks. [CODER-59](FRESH_CSV.md) prepares a different synthetic vendor CSV-parser task with a standard-library oracle, generated writer/reader round trips, separate malformed-grammar controls and sentinel mutations. Eighty generated development and eighty generated holdout inputs are disjoint; fixed negative/grammar controls repeat explicitly. First attempt, at most one development repair and fresh same-model review remain separately bounded. The editor/image/legacy verifier are unchanged. Local preflight: 170 checks, 155 passed and 15 package skips. Actual Qwen outcome is pending; no worker or production changes occur.
