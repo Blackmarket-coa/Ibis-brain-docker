@@ -1,12 +1,12 @@
 # Fixed three-stage coding workflow — CODER-54
 
-CODER-53 qualified the corrected Aider application receipt offline on Fedora at commit `1793ead8414e580084a2b4c617ddcc6c8a223542`. Its manifest is `coder-tools/aider-application.dsn5jfz9/manifest.json`: five real-image cases passed, with no model calls and coding paused. Reuse the exact adapter source/image and verify its retained artifacts; do not rebuild the environment or repeat that full qualification.
+CODER-53 qualified the corrected Aider application receipt offline on Fedora at commit `1793ead8414e580084a2b4c617ddcc6c8a223542`. Its manifest is `coder-tools/aider-application.dsn5jfz9/manifest.json`: five real-image cases passed, with no model calls and coding paused. This historical receipt binds the adapter source tested at that commit. The scope correction below changes the adapter source and therefore requires a new offline receipt in the same image; do not rebuild the environment.
 
 Prior Qwen and Hermes attempts on this disclosed synthetic reservation task failed. Saved-artifact inspection confirmed that Hermes received the requirements and all three proposed replacements were applied; generated logic retained the defects. CODER-54 evaluates an assisted workflow, not a larger model, another seed search, an extension of those attempts or a new unseen task.
 
 ## Human-authored stages and independent gates
 
-The coordinator supplies a fixed public-contract focus, rather than asking the model to invent or approve its own plan. Each fresh Aider call sees the public contract and three current files, but one file is mounted writable and the other two read-only. A response that addresses another file is rejected by the host even if Aider catches an I/O exception. The original qualified adapter code itself is unchanged and its source SHA must match CODER-53.
+The coordinator supplies a fixed public-contract focus, rather than asking the model to invent or approve its own plan. The intended workflow gives each fresh Aider call the public contract and three current files, with exactly one editable and the others provided as read-only context. CODER-54 enforced the Docker mounts but incorrectly passed all three files to Aider as editable. The correction uses separate editable/read-only API arguments and validates every raw declared path before application. See the failed-run record and CODER-55 below; no further model trial is launched here.
 
 | Stage | Sole writable file | Required cumulative host groups |
 | --- | --- | --- |
@@ -28,21 +28,18 @@ Default 10-minute request and 45-minute comparison-session bounds remain. The ou
 
 ## New write-scope qualification before inference
 
-The exact source/image must match the successful retained CODER-53 receipt, including all five fixture artifacts and host file checks. Before loading Qwen, run two small offline probes in the existing image: a known keys edit succeeds when only keys is writable; the same edit is rejected when keys is mounted read-only and only inventory is writable. Runtime mount inspection, a saved filesystem-denial error, unchanged source bytes and the expected rejected process/receipt are required. These are synthetic completions with no model call. The host does not assume Aider's reflection flag is set for every I/O failure; the pinned package can report a filesystem exception through another path.
+[CODER-55](AIDER_SCOPED_QUALIFICATION.md) qualifies the changed adapter source offline in the existing image: five existing application cases plus selected-file success and cross-scope response rejection before any write. A separate trusted Node process proves the selected mount is writable and an excluded mount rejects writes with EROFS. This separates adapter enforcement from the kernel permission test. Retained artifacts must match the exact adapter source/image before future model use. The historical CODER-53 receipt cannot qualify changed adapter bytes.
 
 Each generated snapshot is released through the existing secret/version gate before execution and before reuse as the next author input. Model code runs only in inspected isolated Node containers; the host keeps the verifier outside candidate/model control. Test checkpoints and final receipts persist in the attempt directory. A checkpoint is evidence, not permission to restart a budget after interruption.
 
-## Execution and evidence
+## Observed CODER-54 failure — preserve this attempt
 
-```bash
-python3 -B -m unittest discover -s scripts/coder-tools -p 'test_*.py' -v
-python3 -B -u scripts/coder-tools/qualify_staged_reservations.py \
-  --base "$HOME/llm-benchmark.r4fQz399" \
-  --tool-receipt "$HOME/llm-benchmark.r4fQz399/coder-tools/aider-adapter.6b8dgez6/tool-receipt.json" \
-  --application-receipt "$HOME/llm-benchmark.r4fQz399/coder-tools/aider-application.dsn5jfz9/manifest.json" \
-  --prior-receipt "$HOME/llm-benchmark.r4fQz399/coder-tools/adversarial-model-tools.twxbspgf/manifest.json"
-```
+The Fedora attempt at `8e5fb61392bba97c141f1d0ccba032c1ed37264e` stopped during the identity author stage. Evidence: `coder-tools/staged-reservations.7zv37u2x/comparison.qnm431y5`. Both reference controls passed and the original failed as expected. The single author response finished normally (1183 completion / 2684 prompt tokens), but proposed blocks for all three modules, including duplicate keys blocks and an initial no-op reservations block. No source changed. The adapter recorded completion false and stopped on the no-applied-edit guard. Later stages, candidate behavioral grading, the candidate unrevealed sequence and review did not run. This is an ungraded stage/application failure, not a 0/10 result. Owned cleanup passed and both coding pauses remain required.
 
-Use the pinned persistent systemd launcher. New evidence is under `coder-tools/staged-reservations.*`: outer manifest, `scope-probes/receipt.json`, and `comparison.*/manifest.json` plus its `progress.json`. Per-stage receipts bind application, sampler, scope, source and independent groups. `returned-snapshot.patch` exists only when the workflow returns a candidate; after exceptions inspect the current edits and stage artifacts. Models remain unqualified until actual model receipts and all acceptance gates agree. Original failed attempts remain unchanged.
+The integration mistake was in the harness: Docker allowed only keys writes while Aider's `fnames` classified all three files as editable. That scope mismatch is corrected separately; it does not establish why the model retained incorrect logic. The proposed key function still concatenated colon-delimited strings, so `(a:b, c)` and `(a, b:c)` collide even after string validation. Do not relabel this attempt as passed or silently restart its fixed budget.
 
-Local validation: all 122 checks passed in the pinned Aider environment. New checks exercise the fixed stage sequence with actual Node reference fixtures and verified normal process exit, failed/regressing stages, no repairs after failure, cross-file/no-op rejection, unrevealed failure despite reviewer approval, complete typed host evidence, hidden-data separation, retained component/artifact binding and actual Aider handling of a simulated read-only filesystem error without network access. Plain host Python passes 113 checks and skips nine isolated-package checks. Actual Docker write-scope probes and model/stage outcomes remain pending Fedora; no broad coding pass or worker enablement is claimed.
+## Next execution
+
+Run only the new offline [CODER-55 qualification](AIDER_SCOPED_QUALIFICATION.md). It performs no inference and does not connect any worker. A later assisted-model experiment needs a separately recorded budget and the exact new component receipt. The old CODER-54 command is intentionally omitted to avoid restarting a spent attempt.
+
+Local validation of the scope correction: 127 checks pass with pinned Aider 0.86.0, including actual request messages with editable/read-only content separated, mixed allowed/forbidden blocks rejected before all writes, fuzzy retarget rejection and receipt binding. Plain host Python passes 115 and skips 12 isolated-package checks. Fedora's seven container cases and independent kernel probe remain pending. The original host verifier, benchmark/reference sources, public contract, thresholds, model files and sampler have not been changed.

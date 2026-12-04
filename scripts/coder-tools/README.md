@@ -62,3 +62,7 @@ The saved Hermes audit confirms requirements were present and all three edits we
 ## Fixed-stage workflow experiment
 
 CODER-53 passed all five corrected-application cases on Fedora without inference. [CODER-54](STAGED_RESERVATIONS.md) prepares three human-authored one-file Qwen stages with cumulative checks, no repairs and unchanged final acceptance. Docker scope probes and model results remain pending; coding stays paused.
+
+## Corrected one-file Aider context
+
+CODER-54 stopped during identity application without a graded candidate. Docker restricted writes, but the harness incorrectly labeled all three files editable to Aider. [CODER-55](AIDER_SCOPED_QUALIFICATION.md) aligns editable/read-only API context, CLI and mounts, rejects the entire mixed-scope response before writes, and combines seven offline cases with a separate kernel probe. All 127 local checks pass (115 pass/12 skips on plain host Python). Fedora acceptance is pending. No additional model call or worker enablement is requested; prior failures and both pauses remain.

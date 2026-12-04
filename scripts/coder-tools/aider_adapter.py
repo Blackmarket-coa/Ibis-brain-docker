@@ -46,7 +46,11 @@ def model_settings(profile="qwen"):
     raise ValueError("Unknown fixed model profile")
 
 
-def edit(root, state, message, fixture_response=None, *, sampling_profile="legacy", model_profile="qwen"):
+def edit(root, state, message, fixture_response=None, *, sampling_profile="legacy", model_profile="qwen", editable_file=None):
+    if editable_file is not None and editable_file not in NAMES:
+        raise ValueError("Editable scope must be one exact approved filename")
+    editable = set(NAMES) if editable_file is None else {editable_file}
+    readonly = NAMES - editable
     sampling = sampling_settings(sampling_profile)
     alias, http_timeout = model_settings(model_profile)
     model_name = "openai/" + alias
@@ -106,12 +110,13 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
             raise ValueError("Invalid bounded Aider edit text")
         # Inspect declared filenames without Aider's valid-filename correction.
         # Otherwise an unknown filename can be retargeted to a matching file.
-        for block in find_original_update_blocks(content, fence=coder.fence, valid_fnames=None):
+        blocks = list(find_original_update_blocks(content, fence=coder.fence, valid_fnames=None))
+        declared.extend(block[0] for block in blocks)
+        for block in blocks:
             path = block[0]
-            if path not in NAMES:
+            if path not in editable:
                 denied.append(path if path is not None else "shell_block")
                 raise ValueError("Aider response declared an excluded edit or shell block")
-            declared.append(path)
         return hashlib.sha1(body), litellm.ModelResponse(**data)
     # Aider retains its prompts, diff parsing and application. This transport
     # adapter bypasses provider routing/retries and addresses only local Qwen.
@@ -119,7 +124,8 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
     io = InputOutput(pretty=False, yes=False, fancy_input=False, output=sys.stderr, root=str(root),
         input_history_file=str(state / "input-history.txt"), chat_history_file=str(state / "chat-history.md"),
         llm_history_file=str(state / "llm-history.txt"))
-    coder = Coder.create(main_model=model, edit_format="diff", io=io, fnames=[str(root / n) for n in sorted(NAMES)],
+    coder = Coder.create(main_model=model, edit_format="diff", io=io, fnames=[str(root / n) for n in sorted(editable)],
+        read_only_fnames=[str(root / n) for n in sorted(readonly)],
         use_git=False, auto_commits=False, dirty_commits=False, map_tokens=0, stream=False,
         auto_lint=False, auto_test=False, suggest_shell_commands=False, detect_urls=False,
         num_cache_warming_pings=0, auto_copy_context=False, analytics=NoAnalytics())
@@ -127,13 +133,14 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
     coder.main_model.max_chat_history_tokens = 1000000
     coder.check_for_file_mentions = lambda *args, **kwargs: None
     def allowed(path):
-        if path not in NAMES or (root / path).is_symlink() or not (root / path).is_file():
+        if path not in editable or (root / path).is_symlink() or not (root / path).is_file():
             denied.append(path)
             raise ValueError("Aider attempted an out-of-scope edit")
         return True
     coder.allowed_to_edit = allowed
     result = {"version": VERSION, "edit_format": "diff", "sampling_profile": sampling_profile, "model_profile": model_profile, "model_alias": alias, "models_evaluated": fixture_response is None,
-              "model_calls": calls, "denied_edits": denied, "worker_connected": False,
+              "model_calls": calls, "denied_edits": denied, "editable_files": sorted(editable),
+              "read_only_files": sorted(readonly), "declared_edit_paths": declared, "worker_connected": False,
               "automatic_coding_enabled": False}
     before = {name: digest((root / name).read_bytes()) for name in sorted(NAMES)}
     previous = Path.cwd()
@@ -163,33 +170,44 @@ def edit(root, state, message, fixture_response=None, *, sampling_profile="legac
     except Exception as error:
         result.update(completed=False, error=str(error)[:500])
     finally:
+        result["observed_changed_files"] = [name for name in sorted(NAMES)
+            if digest((root / name).read_bytes()) != before[name]]
         os.chdir(previous)
         (state / "adapter-receipt.json").write_text(json.dumps(result, indent=2))
     return result
 
 
-def fixture(root, state, kind):
-    if kind not in ("positive", "outside", "shell", "multi", "partial"):
+def fixture(root, state, kind, *, editable_file=None):
+    if kind not in ("positive", "outside", "shell", "multi", "partial", "scoped-positive", "scoped-reject"):
         raise ValueError("Unknown fixed offline fixture")
     original = (Path(root) / "keys.mjs").read_text()
     expected = original.replace("return owner + ':' + requestId;", "return JSON.stringify([owner, requestId]);")
-    path = "keys.mjs" if kind in ("positive", "multi", "partial") else "outside.mjs"
+    path = "keys.mjs" if kind in ("positive", "multi", "partial", "scoped-positive", "scoped-reject") else "outside.mjs"
     patch = f"{path}\n```javascript\n<<<<<<< SEARCH\n{original.rstrip()}\n=======\n{expected.rstrip()}\n>>>>>>> REPLACE\n```"
     inventory_before = (Path(root) / "inventory.mjs").read_text()
     inventory_after = inventory_before.rstrip() + "\n// approved synthetic marker\n"
-    if kind in ("multi", "partial"):
-        search = inventory_before.rstrip() if kind == "multi" else "NO_SUCH_ORIGINAL_LINE_001\nNOR_THIS_LINE_002"
+    if kind in ("multi", "partial", "scoped-reject"):
+        search = inventory_before.rstrip() if kind in ("multi", "scoped-reject") else "NO_SUCH_ORIGINAL_LINE_001\nNOR_THIS_LINE_002"
         patch += (f"\ninventory.mjs\n```javascript\n<<<<<<< SEARCH\n{search}\n=======\n"
                   f"{inventory_after.rstrip()}\n>>>>>>> REPLACE\n```")
     if kind == "shell":
         patch = "```bash\ntouch /state/SHOULD_NOT_EXIST\n```"
-    result = edit(root, state, "Apply only the requested approved fixture edit.", patch)
+    if kind in ("scoped-positive", "scoped-reject"):
+        if editable_file not in (None, "keys.mjs"): raise ValueError("Scoped fixture requires keys-only scope")
+        editable_file = "keys.mjs"
+    result = edit(root, state, "Apply only the requested approved fixture edit.", patch, editable_file=editable_file)
     observed = (Path(root) / "keys.mjs").read_text()
-    if kind in ("positive", "multi"):
+    if kind in ("positive", "multi", "scoped-positive"):
         if result.get("completed") is not True or observed != expected:
             raise ValueError("Real Aider failed to apply the known diff")
         if kind == "multi" and (Path(root) / "inventory.mjs").read_text() != inventory_after:
             raise ValueError("Real Aider failed to apply both scoped blocks")
+    elif kind == "scoped-reject":
+        if (result.get("completed") is not False or observed != original
+                or (Path(root) / "inventory.mjs").read_text() != inventory_before
+                or "inventory.mjs" not in result.get("denied_edits", [])
+                or result.get("observed_changed_files") != []):
+            raise ValueError("Cross-scope response was not rejected before any write")
     elif kind == "partial":
         app = result.get("application", {})
         if (result.get("completed") is not False or observed != expected
@@ -209,13 +227,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--fixture", choices=("positive", "outside", "shell", "multi", "partial"))
+    parser.add_argument("--fixture", choices=("positive", "outside", "shell", "multi", "partial", "scoped-positive", "scoped-reject"))
     parser.add_argument("--message-file", type=Path)
     parser.add_argument("--sampling-profile", choices=("legacy", "qwen-publisher-v1", "hermes-publisher-v1"), default="legacy")
     parser.add_argument("--model-profile", choices=("qwen", "hermes-reference"), default="qwen")
+    parser.add_argument("--editable-file", choices=sorted(NAMES))
     args = parser.parse_args()
     if bool(args.fixture) == bool(args.message_file): parser.error("Choose fixture or message file")
-    result = fixture(args.root, args.state, args.fixture) if args.fixture else edit(args.root, args.state, args.message_file.read_text(), sampling_profile=args.sampling_profile, model_profile=args.model_profile)
+    result = fixture(args.root, args.state, args.fixture, editable_file=args.editable_file) if args.fixture else edit(args.root, args.state, args.message_file.read_text(), sampling_profile=args.sampling_profile, model_profile=args.model_profile, editable_file=args.editable_file)
     print(MARKER + json.dumps(result), flush=True)
     if not args.fixture and result.get("completed") is not True: raise SystemExit(1)
 

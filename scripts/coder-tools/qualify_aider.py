@@ -78,6 +78,7 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
     else:
         mounts["/message.txt"] = (str(message), False)
         arguments += ["--message-file", "/message.txt", "--sampling-profile", sampling_profile, "--model-profile", model_profile]
+    if writable_file is not None: arguments += ["--editable-file", writable_file]
     options = []
     for target, (source, writable) in mounts.items():
         options += ["--mount", f"type=bind,src={source},dst={target}" + ("" if writable else ",readonly")]
@@ -105,6 +106,10 @@ def run_adapter(session, image, root, state, script, label, *, fixture=None, mes
             or len(receipt.get("model_calls", [])) != 1
             or receipt["model_calls"][0].get("finish_reason") != "stop"):
         raise ValueError("Aider receipt differs from the qualified adapter")
+    editable = sorted(aider_adapter.NAMES if writable_file is None else {writable_file})
+    if (receipt.get("editable_files") != editable
+            or receipt.get("read_only_files") != sorted(aider_adapter.NAMES - set(editable))):
+        raise ValueError("Aider API context scope differs from the requested write scope")
     call = receipt["model_calls"][0]
     if (call.get("request_sha256") != sha((state / "request.json").read_bytes())
             or call.get("response_sha256") != sha((state / "response.json").read_bytes())
