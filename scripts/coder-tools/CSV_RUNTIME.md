@@ -28,6 +28,10 @@ python3 -B -u scripts/coder-tools/qualify_csv_runtime.py \
   --failed-receipt "$HOME/llm-benchmark.r4fQz399/coder-tools/fresh-csv.ht8gk1x5/manifest.json"
 ```
 
-Use user unit `bmc-coder-csv-runtime-60.service`, with a 15-minute start deadline. Keep both coding pauses set, no ports published, all application/production services untouched, and no coding worker enabled. Fedora acceptance remains pending. Tests execute trusted synthetic native Node fixtures locally; Docker lifecycle and source-binding checks are separately tested with controlled fixtures.
+Use user unit `bmc-coder-csv-runtime-60.service`, with a 15-minute start deadline. Keep both coding pauses set, no ports published, all application/production services untouched, and no coding worker enabled. Fedora qualification passed as recorded below. Tests execute trusted synthetic native Node fixtures locally; Docker lifecycle and source-binding checks are separately tested with controlled fixtures.
 
 Local validation: 185 tests ran, 170 passed and 15 pinned-package checks were skipped because Aider is absent from this workspace. Fifteen new checks exercise native Node reference/baseline/frozen results, call and output-getter loops, startup heap exhaustion, invalid syntax, typed failures, guard/ownership rejection, before/after Docker state, evidence binding, duplicate prevention, component-only success and cleanup invalidation. No local Docker or model qualification is claimed.
+
+## Actual Fedora result — qualified component
+
+The owner supplied the completed CODER-60 log at pin `29e5b84c19906b64067a54588d28cb78d6f87b78`. Reference passed; baseline failed behaviorally; infinite call and output getter timed out; heap-growth produced `node_heap_exhausted`; syntax produced `initialization_failed`; and the unchanged saved parser timed out. The unit finished with `CODER-60 PASS: runtime controls qualified; saved candidate remains failed`. Evidence: `/home/blackmarket/llm-benchmark.r4fQz399/coder-tools/csv-runtime.sg0rtljr/manifest.json`. Both pauses stayed set, with no inference or production change. Reuse this exact receipt in [CODER-61](FRESH_FORM.md); do not repeat completed qualification or reinterpret the component pass as a coding-model pass.
