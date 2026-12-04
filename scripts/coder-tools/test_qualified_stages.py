@@ -11,8 +11,8 @@ import qualify_staged_reservations as qualification
 
 class QualifiedStageLauncherTests(unittest.TestCase):
     def launch(self, base, component, passed=False):
-        (base / 'coder-tools').mkdir()
-        (base / 'fbm-coder-19').mkdir()
+        (base / 'coder-tools').mkdir(exist_ok=True)
+        (base / 'fbm-coder-19').mkdir(exist_ok=True)
         argv = ['qualify_scoped_stages.py', '--base', str(base), '--tool-receipt', str(base / 'tool-receipt.json'),
                 '--application-receipt', str(base / 'manifest.json'), '--prior-receipt', str(base / 'navigation.json')]
         output = {'passed': passed, 'models_evaluated': False, 'owned_containers_cleaned': True}
@@ -62,6 +62,19 @@ class QualifiedStageLauncherTests(unittest.TestCase):
             self.assertIsInstance(error, ValueError)
             self.assertEqual((evaluations, probes), (0, 0))
             self.assertEqual(list((base / 'coder-tools').glob('qualified-stages.*')), [])
+
+    def test_second_invocation_is_blocked_by_durable_attempt_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp); component = {'fixture_count': 7, 'path': 'qualified-receipt'}
+            self.launch(base, component, passed=False)
+            marker = base / 'coder-tools/coder-56-once/attempt.json'
+            saved = marker.read_bytes()
+            error, evaluations, probes = self.launch(base, component, passed=True)
+            self.assertIsInstance(error, ValueError)
+            self.assertIn('already has a recorded attempt', str(error))
+            self.assertEqual((evaluations, probes), (0, 0))
+            self.assertEqual(marker.read_bytes(), saved)
+            self.assertEqual(len(list((base / 'coder-tools').glob('qualified-stages.*'))), 1)
 
     def test_mode_is_explicit_boolean(self):
         with self.assertRaisesRegex(ValueError, 'Invalid qualified-scope'):

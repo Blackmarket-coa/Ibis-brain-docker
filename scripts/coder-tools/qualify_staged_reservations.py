@@ -139,7 +139,16 @@ def main(*, qualified_scope=False):
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     with (base / "fbm-coder-19/worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if qualified_scope:
+            once = base / "coder-tools/coder-56-once"
+            try: once.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError("CODER-56 already has a recorded attempt; inspect its evidence instead of relaunching") from None
         work = Path(tempfile.mkdtemp(prefix="qualified-stages." if qualified_scope else "staged-reservations.", dir=base / "coder-tools"))
+        if qualified_scope:
+            (once / "attempt.json").write_text(json.dumps({"experiment": code, "evidence": str(work),
+                "component": component, "max_author_generations": 3, "max_review_generations": 1,
+                "max_repairs": 0}, indent=2) + "\n")
         print("=== " + code + ": fixed three-stage Qwen development workflow ===", flush=True)
         print("Evidence:", work, flush=True)
         result = {"stage": "staged-reservation-qualification", "experiment": code, "passed": False,
