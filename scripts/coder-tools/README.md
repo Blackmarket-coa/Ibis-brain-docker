@@ -86,3 +86,7 @@ CODER-57 passed its limited fixed checks, but the actual percent-substitution pa
 ## Fresh CSV task
 
 CODER-58 completed on Fedora and confirmed that CODER-57's saved repair passed old fixed cases but failed expanded identity checks. [CODER-59](FRESH_CSV.md) prepares a different synthetic vendor CSV-parser task with a standard-library oracle, generated writer/reader round trips, separate malformed-grammar controls and sentinel mutations. Eighty generated development and eighty generated holdout inputs are disjoint; fixed negative/grammar controls repeat explicitly. First attempt, at most one development repair and fresh same-model review remain separately bounded. The editor/image/legacy verifier are unchanged. Local preflight: 170 checks, 155 passed and 15 package skips. Actual Qwen outcome is pending; no worker or production changes occur.
+
+## Bounded CSV runtime and saved-candidate replay
+
+CODER-59's first candidate exhausted Node's heap after looping on an unquoted newline; its incomplete report stopped repair/review and cleanup passed. [CODER-60](CSV_RUNTIME.md) adds separate offline runtime qualification and hash-bound replay without changing the frozen CODER-59 task, oracle or worker. Calls, output validation and serialization share a VM deadline, with a host deadline and the existing Docker boundary behind it. Typed failures distinguish timeouts, Node heap exhaustion, container OOM kills, startup errors and incomplete checks. This step neither creates another candidate nor enables workers. Actual Fedora qualification is pending.
