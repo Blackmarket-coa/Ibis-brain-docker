@@ -102,3 +102,7 @@ CODER-61 failed at 1/8 groups twice, then its review quoted the contract instead
 ## Explicit runtime interface and exception observations
 
 CODER-62 passed the exact Fedora audit: historical candidates reproduced 1/8, diagnostic API exposure yielded 7/8, and both remained rejected for raw-wire validation. [CODER-63](RECORD_RUNTIME.md) prepares a future-only runtime with validated capability metadata, an explicit supported/unavailable/prohibited API contract, and enum-only exception diagnostics. Known-valid failures are distinguished from expected rejection; error messages/stacks/values and hidden inputs are excluded from future feedback. TextDecoder remains unavailable, no host API is injected and no installed worker changes. Local preflight: 228 tests, 213 passed and 15 package skips. Actual Fedora component acceptance remains pending; no model is called and both coding pauses stay set.
+
+## GitHub host regression checks
+
+[Host CI](HOST_CI.md) adds a package-free GitHub-hosted test matrix, reviewed baseline-test inventory and exact named-skip policy, source/policy hashes and retained scoped receipts. It permits repo work away from Fedora without treating host checks as server, editor-image, model or production qualification. The initial inventory has 239 tests: local verification passed 224 with fifteen explicitly approved Aider-package skips. CODER-63 still awaits its actual Fedora result; both server coding pauses remain required.
