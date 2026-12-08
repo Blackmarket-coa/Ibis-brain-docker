@@ -110,3 +110,7 @@ CODER-62 passed the exact Fedora audit: historical candidates reproduced 1/8, di
 ## Fresh task with the qualified runtime contract
 
 CODER-63 passed offline on Fedora; its exact receipt hash is recorded in [CODER-64](FRESH_ESCAPED.md). The new escaped-field task supplies explicit runtime capabilities before generation, independently checks disjoint generated records, permits one bounded development repair and requires fresh source-grounded review. Historical failures and sources are preserved. Actual model/Fedora results remain pending; coding workers stay paused.
+
+## Review provenance and calibration controls
+
+CODER-64 passed first-attempt development and holdout on Fedora, but the fresh review quoted the contract rather than source and its overall run failed. [CODER-65](REVIEW_AUDIT.md) prepares an exact saved-byte audit and a separate source-line/requirement-indexed protocol with known offline calibration controls. It makes no model call and preserves every historical verdict and validator. Actual reviewer accuracy and saved-byte Fedora acceptance remain pending; coding stays paused.
