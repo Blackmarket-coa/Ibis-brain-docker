@@ -114,3 +114,7 @@ CODER-63 passed offline on Fedora; its exact receipt hash is recorded in [CODER-
 ## Review provenance and calibration controls
 
 CODER-64 passed first-attempt development and holdout on Fedora, but the fresh review quoted the contract rather than source and its overall run failed. [CODER-65](REVIEW_AUDIT.md) prepares an exact saved-byte audit and a separate source-line/requirement-indexed protocol with known offline calibration controls. It makes no model call and preserves every historical verdict and validator. Actual reviewer accuracy and saved-byte Fedora acceptance remain pending; coding stays paused.
+
+## Actual reviewer calibration
+
+CODER-65 passed its exact saved-byte audit and offline citation fixtures on Fedora without inference. [CODER-66](REVIEW_MODEL.md) prepares five fresh-context actual Qwen reviews of the correct reference and known defects, with read-only helper context, fixed calls/tokens, source/requirement anchors and separate false-positive/negative/protocol metrics. Host fixtures are not model results; actual Fedora calibration remains pending, and even a bounded pass does not establish general review or prose accuracy. Both coding workers remain paused.
