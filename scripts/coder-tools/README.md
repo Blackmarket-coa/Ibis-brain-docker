@@ -106,3 +106,7 @@ CODER-62 passed the exact Fedora audit: historical candidates reproduced 1/8, di
 ## GitHub host regression checks
 
 [Host CI](HOST_CI.md) adds a package-free GitHub-hosted test matrix, reviewed baseline-test inventory and exact named-skip policy, source/policy hashes and retained scoped receipts. It permits repo work away from Fedora without treating host checks as server, editor-image, model or production qualification. The initial inventory has 239 tests: local verification passed 224 with fifteen explicitly approved Aider-package skips. CODER-63 still awaits its actual Fedora result; both server coding pauses remain required.
+
+## Fresh task with the qualified runtime contract
+
+CODER-63 passed offline on Fedora; its exact receipt hash is recorded in [CODER-64](FRESH_ESCAPED.md). The new escaped-field task supplies explicit runtime capabilities before generation, independently checks disjoint generated records, permits one bounded development repair and requires fresh source-grounded review. Historical failures and sources are preserved. Actual model/Fedora results remain pending; coding workers stay paused.
