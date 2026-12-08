@@ -1,0 +1,64 @@
+name: Coder host regression
+
+on:
+  pull_request:
+    paths:
+      - scripts/coder-tools/**
+      - .github/workflows/coder-tools.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/coder-tools/**
+      - .github/workflows/coder-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coder-host-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: Host tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.14']
+    env:
+      CODER_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CODER_CI_RECEIPT: coder-host-${{ matrix.python }}.json
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+          check-latest: false
+      - name: Select Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - name: Run the package-free host gate
+        id: host_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python -B scripts/coder-tools/ci_gate.py --output "$RUNNER_TEMP/$CODER_CI_RECEIPT"
+      - name: Retain the scoped test receipt
+        if: ${{ always() && steps.host_tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: coder-host-python-${{ matrix.python }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.CODER_CI_RECEIPT }}
+          if-no-files-found: error
+          retention-days: 30
