@@ -74,3 +74,19 @@ python3 -B -u scripts/model-lab/audit_feedback_next.py --base "$HOME/llm-benchma
 After diagnosis, choose a separately declared next experiment using the remaining measured
 gap. Do not repeatedly increase the repair budget or relabel disclosed examples as unseen.
 CK-15/16/19 remain open; fresh tasks, repeated runs and independent review are still needed.
+
+## Actual CODER-73 Fedora closure
+
+The owner supplied `coder-tools/next-saved-audit.ftybt_z2/manifest.json`, SHA-256
+`0fac6ab21e1359ce38615901064f836f828ce5f2002262e8a10e79a3c05b18ac`.
+Passed/completed/diagnostic_verified and owned_containers_cleaned are true. Models_evaluated
+is false, model_generations=0 and candidate_qualified=false; error_type, cleanup_error_type
+and guard_error_type are null. The journal records reference pass, reference NUL collision=false,
+both expected saved development failures, and NUL collision=true for each saved repair.
+The service completed successfully. This closes the offline diagnosis, not model qualification.
+Do not rerun the audit or either spent repair budget as the next step.
+
+[CODING_REASONING_GUIDE.md](CODING_REASONING_GUIDE.md) captures the independently demonstrated
+identity, suspension, rollback and pending-state lessons for a future prompt comparison.
+It is human-authored disclosed development context, currently not connected to an entry point.
+No new model-quality outcome or inference experiment is claimed by publishing it.

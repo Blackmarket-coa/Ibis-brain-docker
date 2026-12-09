@@ -154,3 +154,15 @@ bytes, replay both development failures and run a targeted NUL collision probe w
 reference control. 84 local lab tests pass, including actual Node controls for the two defect
 mechanisms. Fedora audit pending; no new repair, model call, worker enablement or production
 change. Diagnostic success means candidate defects were reproduced, not that candidates passed.
+
+CODER-73 subsequently completed on Fedora. The owner supplied the exact receipt and cleanup
+flags recorded in [SAVED_REPAIR_AUDIT.md](SAVED_REPAIR_AUDIT.md): the reference passes, both
+saved failures reproduce, and both candidate NUL keys collide. The no-inference audit is now
+closed; both candidates and broad coding remain unqualified. PR 26 is merged.
+
+The next preparation is a fresh-task comparison of unchanged prompting versus the
+[human-authored reasoning guide](CODING_REASONING_GUIDE.md). The guide is not yet connected to
+model requests, and no trial is implemented or launched by this documentation update. Freeze
+independent task controls and a two-candidate pilot budget before generation; related tasks
+measure transfer within a disclosed defect family. Preserve all spent budgets, both pauses
+and the requirement for later fresh/repeated repository evaluations.
