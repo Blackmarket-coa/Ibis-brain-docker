@@ -1,9 +1,10 @@
 # Coding guidance from independently reproduced failures
 
 Status: human-authored prompt guidance, not model weights, a trained adapter, a new runtime,
-or a qualified worker policy. This file is not connected to an inference entry point yet.
-It is development material derived from disclosed CODER-69–73 examples. Its effectiveness
-must be measured on a different task; creating this file does not establish improvement.
+or a qualified worker policy. CODER-74 explicitly includes the middle guidance sections in
+only its guided request; the baseline request excludes them. Fedora execution is pending.
+This is development material derived from disclosed CODER-69–73 examples. Effectiveness
+remains unmeasured; publishing or connecting the guide does not establish improvement.
 
 ## Before proposing an edit
 
@@ -74,7 +75,7 @@ any repair; fixing one interleaving can break another. Keep runtime/protocol fai
 from ordinary behavioral failures. Never edit tests, change contracts or fabricate executed
 results to improve a score. New claims require independent checks and review.
 
-## Next comparison, not yet implemented or authorized to run automatically
+## Next comparison — separately bounded CODER-74 pilot
 
 Prepare a fresh scoped package before generation with a fixed public contract, explicit
 runtime capability list, independent oracle, correct controls and deliberately wrong
@@ -89,4 +90,5 @@ and withhold test source, reference implementations and acceptance results from 
 A two-candidate comparison is a pilot, not a statistical ranking. Predeclare the stop budget;
 record correctness, regressions, interventions, total time and actual usage. Follow any
 positive result with separate fresh tasks and repeated runs before promotion. Do not silently
-reuse these examples as held-out data. No new server job is provided by this document.
+reuse these examples as held-out data. Use only the separately bounded entry point described in FRESH_CACHE_COMPARISON.md; this
+document does not launch a job or enable automatic coding.
