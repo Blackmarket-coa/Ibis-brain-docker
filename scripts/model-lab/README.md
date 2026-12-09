@@ -103,10 +103,15 @@ production deployment is introduced here. Keep CK-15/16/19 and both pause gates 
 Training references: <https://huggingface.co/docs/peft/main/en/conceptual_guides/lora>,
 <https://huggingface.co/docs/trl/main/en/sft_trainer>.
 
-## Next: CODER-68 existing-engine compatibility
+## CODER-68 compatibility passed; CODER-69 coding attempt prepared
 
 The owner has supplied a successful four-shard acquisition receipt and 50.76 GiB remaining
 free disk. See [COMPATIBILITY.md](COMPATIBILITY.md) for the separately budgeted existing-engine
 load and one constrained chat smoke. It performs no model/image download and does not
-replace the running owner assistant. The combined lab suite currently has 26 tests; actual
-Fedora compatibility is pending. Do not run the acquisition command again for this stage.
+replace the running owner assistant. Do not run the acquisition command again for this stage.
+
+The owner subsequently supplied a successful CODER-68 receipt with verified cleanup and
+one 10-token constrained reply. See [CODING_EVALUATION.md](CODING_EVALUATION.md) for the
+prepared CODER-69 known-task attempt using the same qualified Aider component. The current
+combined lab suite has 38 tests. Actual known-task coding results remain pending; compatibility
+success does not qualify coding, reviewing, tool navigation or broad unattended operation.
