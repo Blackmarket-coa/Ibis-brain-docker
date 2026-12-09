@@ -122,3 +122,10 @@ See [STRUCTURED_EVALUATION.md](STRUCTURED_EVALUATION.md) for separately budgeted
 one publisher-sampled whole-file JSON response, no Aider changes or repair feedback. The current
 lab suite has 48 tests. Both sampler and author interface change, so its eventual result belongs
 to the joint configuration, not a sampler-only claim. No Fedora CODER-70 outcome is available yet.
+
+CODER-70 subsequently stopped before generation: its single-line serialized prompt violated the
+unchanged source reader's line budget. The owner confirmed models_evaluated=false, cleanup=true
+and no response. See [CONTEXT_RELEASE.md](CONTEXT_RELEASE.md) for the reproduced integration
+failure and CODER-71 correction. The original request bytes/settings are retained; complete
+messages and original source are scanned before transport serialization. Current lab suite:
+56 tests. CODER-71 is prepared, with no Fedora result yet; no old marker is reset.
