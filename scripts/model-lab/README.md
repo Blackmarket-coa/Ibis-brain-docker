@@ -50,7 +50,7 @@ filesystem. Q5_K_M totals 52.816 GiB and does not fit that combined budget at th
 free space. Q4 is a storage-compatible evaluation choice, not evidence of equal accuracy
 to Q8/F16. Never combine untested quantization and a new engine into an unexplained result.
 
-Run the 15 offline tests before acquisition:
+Run the offline lab tests before acquisition (15 acquisition checks; later stages add their own checks):
 
 ```bash
 python3 -B -m unittest discover -s scripts/model-lab -p 'test_*.py' -v
@@ -102,3 +102,11 @@ production deployment is introduced here. Keep CK-15/16/19 and both pause gates 
 
 Training references: <https://huggingface.co/docs/peft/main/en/conceptual_guides/lora>,
 <https://huggingface.co/docs/trl/main/en/sft_trainer>.
+
+## Next: CODER-68 existing-engine compatibility
+
+The owner has supplied a successful four-shard acquisition receipt and 50.76 GiB remaining
+free disk. See [COMPATIBILITY.md](COMPATIBILITY.md) for the separately budgeted existing-engine
+load and one constrained chat smoke. It performs no model/image download and does not
+replace the running owner assistant. The combined lab suite currently has 26 tests; actual
+Fedora compatibility is pending. Do not run the acquisition command again for this stage.
