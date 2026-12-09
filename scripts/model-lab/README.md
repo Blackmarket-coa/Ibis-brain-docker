@@ -113,5 +113,12 @@ replace the running owner assistant. Do not run the acquisition command again fo
 The owner subsequently supplied a successful CODER-68 receipt with verified cleanup and
 one 10-token constrained reply. See [CODING_EVALUATION.md](CODING_EVALUATION.md) for the
 prepared CODER-69 known-task attempt using the same qualified Aider component. The current
-combined lab suite has 38 tests. Actual known-task coding results remain pending; compatibility
-success does not qualify coding, reviewing, tool navigation or broad unattended operation.
+combined lab suite had 38 tests at preparation. CODER-69 subsequently failed at 6/10 on Fedora;
+its complete saved response confirms the model omitted the key fix and retained the inventory
+race, with normal untruncated output and successful application of its two declared edits.
+Compatibility success does not qualify coding, reviewing, tool navigation or broad operation.
+
+See [STRUCTURED_EVALUATION.md](STRUCTURED_EVALUATION.md) for separately budgeted CODER-70:
+one publisher-sampled whole-file JSON response, no Aider changes or repair feedback. The current
+lab suite has 48 tests. Both sampler and author interface change, so its eventual result belongs
+to the joint configuration, not a sampler-only claim. No Fedora CODER-70 outcome is available yet.
