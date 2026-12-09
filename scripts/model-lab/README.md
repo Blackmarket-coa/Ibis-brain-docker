@@ -166,3 +166,22 @@ model requests, and no trial is implemented or launched by this documentation up
 independent task controls and a two-candidate pilot budget before generation; related tasks
 measure transfer within a disclosed defect family. Preserve all spent budgets, both pauses
 and the requirement for later fresh/repeated repository evaluations.
+
+## CODER-74 prepared: baseline versus guided fresh cache
+
+[FRESH_CACHE_COMPARISON.md](FRESH_CACHE_COMPARISON.md) supersedes the earlier pending-preparation
+statement above. `compare_fresh_cache.py` defines a new one-file asynchronous cache task with
+explicit runtime capabilities and eight independent acceptance groups. Require the trusted
+reference to pass and the baseline/four deliberately broken mutations to fail before model
+loading. Generate one baseline and one guided response in separate contexts, before grading
+either; no repair, reviewer, seed sweep, new dependency, model/image download or production
+change. The guide's middle sections are now explicitly connected to the guided arm only.
+The same Next engine/weights/sampler/context/output budget are retained. This is a two-arm
+related-family transfer pilot, not unseen-family or broad qualification.
+
+All 103 local lab tests passed (19 new), including actual Node reference/baseline/mutation,
+loop-deadline and import-rejection controls, actual source-gate releases, exact packet/receipt
+binding, transport bounds, grading order, spent markers and cleanup/final guards. No hosted CI
+result is claimed. Fedora execution and model-quality outcomes are pending. Keep both pauses
+and CK-15/16/19 open; a guided task pass still requires maintainer review and fresh/repeated
+repository acceptance before promotion.
