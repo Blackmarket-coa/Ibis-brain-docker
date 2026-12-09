@@ -139,3 +139,18 @@ Reproduce the saved failure and reuse bound controls; withhold the separate sequ
 expanded audit from feedback. The combined lab suite now has 73 tests. Fedora CODER-72 is
 pending. Any pass is assisted known-task development awaiting maintainer review, with no
 first-attempt/unseen-task/broad qualification claim, worker enablement or production change.
+
+## CODER-72 result and CODER-73 offline diagnosis
+
+CODER-72 completed on Fedora: both feedback repairs reached 9/10, first failing conservation,
+then rollback_interleaving. Cleanup and guards passed; the two-repair budget is spent. The
+second repair claims before suspension but resets old stock on failure, which can undo another
+success. Both candidates use a NUL separator that still collides when inputs contain NUL.
+The old fixed keys pass does not establish identity correctness. No held sequence or expanded
+candidate audit ran. Preserve all scores and markers.
+
+See [SAVED_REPAIR_AUDIT.md](SAVED_REPAIR_AUDIT.md) for CODER-73's no-inference audit: bind saved
+bytes, replay both development failures and run a targeted NUL collision probe with the trusted
+reference control. 84 local lab tests pass, including actual Node controls for the two defect
+mechanisms. Fedora audit pending; no new repair, model call, worker enablement or production
+change. Diagnostic success means candidate defects were reproduced, not that candidates passed.
