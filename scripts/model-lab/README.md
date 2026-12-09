@@ -1,0 +1,104 @@
+# Local model lab: role-specific upgrades at zero incremental cash cost
+
+Owner direction, December 9, 2026: improve models, tools and task workflows using existing
+Fedora hardware. No paid APIs, subscriptions, rented compute, new hardware or promotional
+credits. Existing hosting/electricity is owner supplied. Shared CPU, disk and time still
+need measured budgets. No hosted CI minutes are requested by these changes: this directory
+is outside the existing workflow's path filters. Run the tests locally/Fedora; do not imply
+a skipped hosted workflow passed. The existing workflow, historical harness, pins, attempt
+markers and evidence are unchanged.
+
+## Current evidence and intended roles
+
+Qwen3-Coder-30B-A3B-Instruct Q8_0 stays the baseline. CODER-64 authored one fresh
+escaped-record solution that passed development and holdout checks. That is bounded author
+evidence. CODER-66 produced five protocol-valid reviews with zero rubric passes; inspection
+found three supported findings out of 21 and missed one seeded defect. It remains unqualified
+as a reviewer. Hermes is mounted by the running `ibis-llama` owner service; do not remove,
+stop or redirect it as part of this lab. No product worker or production service is enabled.
+
+| Role | First candidate or software | Qualification required |
+| --- | --- | --- |
+| Coding author | Qwen3-Coder-Next, official Q4_K_M GGUF | Exact engine/template/tool compatibility, fresh scoped bug fixes, independent execution, held-out and repeated runs; compare against unchanged baseline |
+| Independent reviewer | Nanbeige4.3-33B, artifact pending | Compatible CPU artifact, license/provenance, false positives on correct patches, supported findings on verified defects, missed bugs and explanation accuracy; separate fresh contexts |
+| Optional fallback author/reviewer | Qwen3.8-27B, artifact pending | Evaluate only for an unresolved gap; no download-all policy or assumed general superiority |
+| Owner assistant | Existing Hermes service | Preserve availability and source-grounded briefings; replace only after a separate assistant comparison and consumer migration plan |
+| Navigation/retrieval | Existing qualified ripgrep, Serena, source-version and Gitleaks gates | Reuse receipts; verify each new model's actual native tool calls and current source authority |
+| Editing | Qualified scoped Aider adapter | Reuse the immutable image and receipt; verify real edits and scope denials under the new model |
+| Testing | Trusted runtime watchdog and repository-native checks | Tests run outside model authority; include correct controls, mutations, property/concurrency tests where relevant |
+| Output validation | Existing structured schema and source-indexed review protocol | Enforce types, permitted tools/paths and citation provenance; valid JSON or real quotations do not prove correct reasoning |
+| Later tuning | PEFT/LoRA and TRL, not installed by this stage | Verified training corpus, untouched evaluation split, compatible base and CPU training feasibility; no package installation before a useful trial is designed |
+
+These models are challengers, not a benchmark ranking or promised drop-in replacement.
+Do not use an unqualified reviewer to approve work autonomously. A reviewer should attempt
+a minimal reproduction where feasible and cite the actual executed result separately from
+its hypothesis. A model agreeing with another model is not independent behavioral evidence.
+
+## CODER-67: acquire one candidate, without running it
+
+Official source: <https://huggingface.co/Qwen/Qwen3-Coder-Next-GGUF>.
+Publisher license declaration: Apache-2.0. Revision
+`b82fb7382639d97b38fa7672e526c760c2fb358e` is immutable in all four download URLs.
+The exact API-reported sizes and LFS SHA-256 values are embedded in
+`acquire_coder_next.py`. Source metadata endpoint:
+<https://huggingface.co/api/models/Qwen/Qwen3-Coder-Next-GGUF/tree/b82fb7382639d97b38fa7672e526c760c2fb358e/Qwen3-Coder-Next-Q4_K_M>.
+
+Four shards total **48,410,992,032 bytes (45.086 GiB)**. The owner's inventory reported
+95.9 GiB free: projected free space is about 50.8 GiB. The script requires the remaining
+download bytes plus **40 GiB reserve and 6 GiB working headroom** on the actual destination
+filesystem. Q5_K_M totals 52.816 GiB and does not fit that combined budget at the observed
+free space. Q4 is a storage-compatible evaluation choice, not evidence of equal accuracy
+to Q8/F16. Never combine untested quantization and a new engine into an unexplained result.
+
+Run the 15 offline tests before acquisition:
+
+```bash
+python3 -B -m unittest discover -s scripts/model-lab -p 'test_*.py' -v
+python3 -B -u scripts/model-lab/acquire_coder_next.py --base "$HOME/llm-benchmark.r4fQz399"
+```
+
+Use a bounded user systemd service for the second command so laptop disconnection does
+not kill it. Acquire at most one model; no Docker image build/pull, package installation,
+service API call, production checkout change or inference request is performed. The script
+requires both pause flags throughout, uses the existing worker lock, preserves Hermes and
+baseline files, and creates only a dedicated model directory, lock if missing and attempt
+evidence. Interrupted bytes remain `.part`; a later explicit invocation can resume using a
+validated exact range. All bytes, including the prior prefix, must pass the complete SHA-256
+before publication. A server ignoring Range, wrong length, bad digest, symlink/hardlink,
+existing conflicting final file or disk/pause failure stops without deleting source files.
+Conflicting final+partial files stop for inspection, including an interrupted publication.
+Signed CDN URLs and raw exception messages are not saved. No automatic network retries.
+
+`manifest.json` distinguishes acquisition success from model quality: `models_evaluated`
+and `model_qualified` remain false. A partial acquisition is not a qualified artifact set.
+After success, verify a pinned compatible CPU engine and split-GGUF load in isolation.
+The historical engine's compatibility has not been established for this candidate; do not
+redirect the owner service or invoke the automatic worker with these files.
+
+## Shape behavior before considering weight training
+
+1. Register each role's task contract and acceptance criteria before generation. Preserve
+   historical failures and spent budgets; known review mutations are development data now.
+2. Establish engine/template/context correctness, then test model-appropriate sampler and
+   output budget. Change one attributable factor at a time. Keep the existing 16-core
+   allocation and one active generation; measure prompt processing, generation and total time.
+3. Supply the smallest sufficient approved source context, actual tool evidence and a few
+   independently verified examples. Model output must not become a new source of authority.
+4. Build a versioned example ledger: source revision/hash, requirement, candidate patch,
+   asserted defect, independently reproduced outcome, corrected explanation and adjudicator.
+   Include clean patches and rejected false claims, not only bugs. Exclude real private
+   communications, secrets and encrypted user content; use approved code/synthetic fixtures.
+5. Split by task/project or defect family to reduce leakage. Freeze an evaluation set before
+   prompt or adapter tuning. Never recycle held-out answers as training while reporting the
+   same set as unseen. Generated examples need external verification, not model self-labeling.
+6. Try prompt/examples before LoRA. A later adapter trial starts with a small supported model
+   to learn the workflow, uses only validated examples and measures regressions against the
+   unchanged base. Large-model CPU training time/storage must be measured first; spare RAM
+   does not establish feasibility. Preserve the base; an adapter is separately versioned and
+   removable. Q8 GGUF inference weights are not assumed to be the training checkpoint.
+
+No automatic self-training, weight modification, broad coder/reviewer qualification or
+production deployment is introduced here. Keep CK-15/16/19 and both pause gates open.
+
+Training references: <https://huggingface.co/docs/peft/main/en/conceptual_guides/lora>,
+<https://huggingface.co/docs/trl/main/en/sft_trainer>.
