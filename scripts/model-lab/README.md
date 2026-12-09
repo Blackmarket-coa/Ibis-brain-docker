@@ -103,7 +103,7 @@ production deployment is introduced here. Keep CK-15/16/19 and both pause gates 
 Training references: <https://huggingface.co/docs/peft/main/en/conceptual_guides/lora>,
 <https://huggingface.co/docs/trl/main/en/sft_trainer>.
 
-## CODER-68 compatibility passed; CODER-69 coding attempt prepared
+## CODER-68 compatibility passed; subsequent coding evidence
 
 The owner has supplied a successful four-shard acquisition receipt and 50.76 GiB remaining
 free disk. See [COMPATIBILITY.md](COMPATIBILITY.md) for the separately budgeted existing-engine
@@ -121,11 +121,21 @@ Compatibility success does not qualify coding, reviewing, tool navigation or bro
 See [STRUCTURED_EVALUATION.md](STRUCTURED_EVALUATION.md) for separately budgeted CODER-70:
 one publisher-sampled whole-file JSON response, no Aider changes or repair feedback. The current
 lab suite has 48 tests. Both sampler and author interface change, so its eventual result belongs
-to the joint configuration, not a sampler-only claim. No Fedora CODER-70 outcome is available yet.
+to the joint configuration, not a sampler-only claim. CODER-70 did not reach generation, as recorded below.
 
 CODER-70 subsequently stopped before generation: its single-line serialized prompt violated the
 unchanged source reader's line budget. The owner confirmed models_evaluated=false, cleanup=true
 and no response. See [CONTEXT_RELEASE.md](CONTEXT_RELEASE.md) for the reproduced integration
 failure and CODER-71 correction. The original request bytes/settings are retained; complete
 messages and original source are scanned before transport serialization. Current lab suite:
-56 tests. CODER-71 is prepared, with no Fedora result yet; no old marker is reset.
+56 tests at preparation. CODER-71 subsequently reached generation and failed the same four
+development groups (6/10 passed), with normal output and verified cleanup. Its source still
+uses colliding keys and updates stock after suspension. Neither candidate held checks nor the
+expanded candidate audit ran. Preserve that failure and its spent marker.
+
+See [FEEDBACK_REPAIR.md](FEEDBACK_REPAIR.md) for CODER-72: a separately budgeted continuation
+from the exact saved candidate, at most two repairs using executed development feedback.
+Reproduce the saved failure and reuse bound controls; withhold the separate sequence and
+expanded audit from feedback. The combined lab suite now has 73 tests. Fedora CODER-72 is
+pending. Any pass is assisted known-task development awaiting maintainer review, with no
+first-attempt/unseen-task/broad qualification claim, worker enablement or production change.
