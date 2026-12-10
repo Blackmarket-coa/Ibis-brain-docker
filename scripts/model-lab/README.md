@@ -207,3 +207,23 @@ All 115 local lab tests passed (12 new native-navigation checks). The new tests 
 model/Serena responses with the actual native tool parser and independent answer/source-history
 validators; they do not claim a real Next/Serena qualification. Fedora CODER-75 is pending.
 Both coding pauses and CK-15/16/19 remain open.
+
+## CODER-75 framing failure; combined CODER-76/77 prepared
+
+The owner supplied three genuine native calls and the correct inner JSON for the first Python
+case. CODER-75 rejected its Markdown json fence with JSONDecodeError; cleanup passed and later
+cases did not run. Preserve that raw-format failure. It does not establish a failure of the
+captured native calls or body/caller reasoning.
+
+[NAVIGATION_FRAMING.md](NAVIGATION_FRAMING.md) defines a narrow explicit decoder: plain JSON or
+one complete json fence, without prose, extra data, duplicate fields or invented values. Keep
+the unchanged schema, truth and native/search-evidence validators. The combined
+`qualify_framed_navigation.py` runs the exact saved-byte CODER-76 audit before loading a model,
+then all four known cases under the corrected CODER-77 profile. Requests/settings/tools/scope
+are unchanged; report raw format compliance separately. New coder-77-once preserves the old
+failure/budget. No separate offline service or receipt-copy step is necessary.
+
+All 129 local lab tests passed (14 new), with controlled replies and actual evidence validators;
+no actual server result or hosted CI result is claimed. Fedora execution is pending. No new
+download, guide adoption, editing/execution tool, worker enablement or production change.
+Both coding pauses and CK-15/16/19 remain open.
