@@ -185,3 +185,25 @@ binding, transport bounds, grading order, spent markers and cleanup/final guards
 result is claimed. Fedora execution and model-quality outcomes are pending. Keep both pauses
 and CK-15/16/19 open; a guided task pass still requires maintainer review and fresh/repeated
 repository acceptance before promotion.
+
+## CODER-74 failed; CODER-75 native navigation prepared
+
+The owner supplied the complete CODER-74 receipt: baseline 7/8 versus guided 4/8, normal bounded
+outputs, verified sampler, no runtime error and successful cleanup. Both retained colon-colliding
+keys; the guided version also broke invalidation/generation ownership. The guide is **not
+adopted as the default**. It remains disclosed development material, and the spent two-arm
+comparison is preserved. More context did not improve this pilot; do not generalize one run
+into a universal claim about prompts or models.
+
+See [NEXT_NATIVE_NAVIGATION.md](NEXT_NATIVE_NAVIGATION.md) for the exact result and CODER-75:
+four existing synthetic source-gated read-only cases under the new Next model. Reuse Serena,
+real secret/version checks and actual native-evidence validators; require Next's own native
+calls rather than inheriting the old Qwen qualification. No editing/execution tool, model
+review, repairs, new packages/downloads or production changes. At most six protocol rounds
+per case, 768 tokens per request, under the existing overall session budget. A pass concerns
+navigation/search only; broad coding remains unqualified.
+
+All 115 local lab tests passed (12 new native-navigation checks). The new tests use controlled
+model/Serena responses with the actual native tool parser and independent answer/source-history
+validators; they do not claim a real Next/Serena qualification. Fedora CODER-75 is pending.
+Both coding pauses and CK-15/16/19 remain open.
