@@ -246,3 +246,22 @@ All 148 local lab tests passed (19 new), including actual Node and SourceGate co
 native protocol fixtures. Fedora qualification is pending. No downloads, new dependency,
 editing tool, guide adoption, worker enablement or production change. Both pauses and
 CK-15/16/19 remain open. One bounded --with-model invocation combines both qualification steps.
+
+## CODER-79 verified; combined CODER-80/81 coding episode prepared
+
+The owner supplied the exact qualified test-tool receipt: component/native cases passed,
+10 real test executions, six model requests, one fresh execution per pass/failure/runtime
+case, verified cleanup and no errors. Known navigation and the one fixed development-test
+profile are now qualified for Next; code repair and broader operation remain unqualified.
+PR 31 is merged.
+
+[NATIVE_CODING_EPISODE.md](NATIVE_CODING_EPISODE.md) prepares the first integrated native
+read/test/submit/test/optional-repair exercise. Start from the exact saved CODER-74 7/8 baseline
+candidate and reproduce its identity failure before loading Next. One file, immutable versions,
+strict current-parent checks, maximum two complete submissions, one repair, eight model
+requests and independent final checks withheld from feedback. No declined guide/reference
+solution enters model context. A pass is assisted known-task work awaiting maintainer review,
+not a fresh-task or broad qualification claim. Both pauses and CK-15/16/19 remain open.
+
+Local validation: all 165 model-lab tests passed, including 17 new episode checks.
+Controlled replies exercise the gateway; actual Fedora/Next repair remains pending.
