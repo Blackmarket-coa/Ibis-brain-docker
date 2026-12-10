@@ -265,3 +265,19 @@ not a fresh-task or broad qualification claim. Both pauses and CK-15/16/19 remai
 
 Local validation: all 165 model-lab tests passed, including 17 new episode checks.
 Controlled replies exercise the gateway; actual Fedora/Next repair remains pending.
+
+## CODER-81 failed; CODER-82 offline diagnostics prepared
+
+The submitted nested-map candidate had a duplicate lexical declaration; its attempted repair
+was byte-identical and correctly rejected. Preserve the failed receipt, first syntax failure,
+spent marker and both pauses. Independent final candidate checks were never reached.
+
+[EPISODE_DIAGNOSTICS.md](EPISODE_DIAGNOSTICS.md) bundles parse-only syntax category/location,
+source binding, trusted runtime-category mappings, explicit unchanged-source rejection and
+accurate first-failure phase/turn/submission records. The offline runner binds saved CODER-81
+bytes and checks six parser cases without evaluating source or loading a model. Helpers await
+separate integration; all old profile/code hashes and model budgets remain unchanged.
+
+All 177 local model-lab tests passed, including 12 new diagnostic tests. Actual Node
+parsing of the attached saved candidate returned duplicate_binding at line 64 with the
+original source hash. No model call or candidate repair occurred. Fedora remains pending.
