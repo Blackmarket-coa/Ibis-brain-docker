@@ -299,3 +299,22 @@ pauses and all earlier budgets remain intact. Actual Fedora integration remains 
 All 192 local model-lab tests passed (15 new integration tests), including actual Node
 syntax/behavior/private verification and controlled native dispatch. Local scanner/container
 observations are fixtures, not actual Fedora or model outcomes.
+
+## CODER-83 verified; actual CODER-84 diagnostic continuation prepared
+
+Receipt e98e4564bda742bb4d9a812433a2c08b795c322ff8b7012f07a91f6f80eb160e
+verified six controlled native turns, three parses, two behavioral executions, zero model
+requests, independent control pass and owned cleanup. Exact combined profile:
+c70efd4376d9dea2af27d4860be0b60a1753d18476814452c3452f3f30a99f83.
+PR 34 is merged; its fixture reference is not a model repair.
+
+[MODEL_DIAGNOSTIC_CONTINUATION.md](MODEL_DIAGNOSTIC_CONTINUATION.md) prepares an actual
+bounded Next attempt using that unchanged integration and the exact saved CODER-81 syntax-invalid
+source. Native read/test, at most two complete submissions/one repair, maximum eight requests,
+then independent final checks without further feedback. No reference/guidance enters model
+context. Same model/images/sampler/context/cores/permissions and existing guards; new coder-84-once
+preserves every historical budget. Actual Fedora/model outcome pending; both pauses remain.
+
+All 204 local model-lab tests passed (12 new live-wrapper checks). Controlled HTTP/model
+replies and host reports are fixtures; real Node parsing verifies syntax feedback. No local
+Next inference or Fedora repair result is claimed. Other qualified code/pins remain unchanged.
