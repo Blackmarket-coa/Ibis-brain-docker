@@ -281,3 +281,21 @@ separate integration; all old profile/code hashes and model budgets remain uncha
 All 177 local model-lab tests passed, including 12 new diagnostic tests. Actual Node
 parsing of the attached saved candidate returned duplicate_binding at line 64 with the
 original source hash. No model call or candidate repair occurred. Fedora remains pending.
+
+## CODER-82 verified; controlled native diagnostic integration prepared
+
+Exact receipt 7bd5a38ea4359095aad5c9b084cc107743470f784d32d0eb12a2abf8c5a60745:
+six parser controls, no inference, cleanup true, no errors. Saved syntax failure at line 64
+and explicit unchanged-source rejection were verified. PR 33 is merged.
+
+[NATIVE_DIAGNOSTIC_INTEGRATION.md](NATIVE_DIAGNOSTIC_INTEGRATION.md) prepares CODER-83:
+compose source-bound syntax feedback with fixed tests and the immutable native episode under
+a new profile. Six controlled native turns reproduce a syntax failure, then submit a trusted
+reference fixture and test/report its current result. Three parse invocations, two behavioral
+executions and separate final acceptance, plus cached/stale/no-op/final-truth denials. Zero
+model requests; this cannot be scored as a model repair or qualify the coding model. Both
+pauses and all earlier budgets remain intact. Actual Fedora integration remains pending.
+
+All 192 local model-lab tests passed (15 new integration tests), including actual Node
+syntax/behavior/private verification and controlled native dispatch. Local scanner/container
+observations are fixtures, not actual Fedora or model outcomes.
