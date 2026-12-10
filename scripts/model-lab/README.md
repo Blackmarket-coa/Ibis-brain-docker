@@ -227,3 +227,22 @@ All 129 local lab tests passed (14 new), with controlled replies and actual evid
 no actual server result or hosted CI result is claimed. Fedora execution is pending. No new
 download, guide adoption, editing/execution tool, worker enablement or production change.
 Both coding pauses and CK-15/16/19 remain open.
+
+## CODER-77 verified; combined CODER-78/79 test tool prepared
+
+The owner supplied the final CODER-77 receipt: all four native cases passed, 11 real model
+requests/responses, verified cleanup, no errors. Three finals were fenced under the explicit
+profile, and raw-JSON-only compliance remains false. This qualifies known read-only native
+navigation/search, while broad coding remains unqualified. PR 30 is merged.
+
+[FIXED_TEST_EXECUTION.md](FIXED_TEST_EXECUTION.md) introduces run_acceptance(snapshot_id),
+restricted to one registered, version/secret-checked fixed development profile. The model
+cannot supply commands, paths, filters, source or success values. Real offline controls must
+pass before optional native Next cases for pass, behavioral failure and runtime failure.
+Each native case uses a fresh snapshot and must trigger real execution. Repeated calls can
+reuse only current valid receipts; source/authority/profile changes invalidate them.
+
+All 148 local lab tests passed (19 new), including actual Node and SourceGate controls and
+native protocol fixtures. Fedora qualification is pending. No downloads, new dependency,
+editing tool, guide adoption, worker enablement or production change. Both pauses and
+CK-15/16/19 remain open. One bounded --with-model invocation combines both qualification steps.
