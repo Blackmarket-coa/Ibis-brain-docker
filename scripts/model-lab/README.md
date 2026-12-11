@@ -318,3 +318,23 @@ preserves every historical budget. Actual Fedora/model outcome pending; both pau
 All 204 local model-lab tests passed (12 new live-wrapper checks). Controlled HTTP/model
 replies and host reports are fixtures; real Node parsing verifies syntax feedback. No local
 Next inference or Fedora repair result is claimed. Other qualified code/pins remain unchanged.
+
+## CODER-84 premature final failed; CODER-85/86 required-tool policy prepared
+
+Exact failed receipt 58ed1af31f85ad6337be5d4d2b23e7d08f5630c6f7a3bb20fc9664dccb4828a9:
+Next received the line-64 diagnostic, then returned a correct failure summary instead of
+submitting a repair. Zero edits/behavioral executions; completion guard correctly rejected it.
+Three actual model requests, one parser invocation, cleanup true. PR 35 is merged.
+
+[REQUIRED_NATIVE_PHASES.md](REQUIRED_NATIVE_PHASES.md) prepares exact saved-response replay
+and mandatory API tool selection, then optional actual bounded configuration trial. Initial
+read/test requires a native call; single-action phases force that approved function; terminal
+phase has no tools. Host rejection still applies, with no synthesized calls, fallback or extra
+budget. Engine enforcement remains unverified until the actual run. --with-model combines
+CODER-85 controls and CODER-86 trial; same source/prompt/model/sampler/tools/tests/guards and
+both pauses. Preserve every earlier score/marker. Actual Fedora/model outcome pending.
+
+All 216 local model-lab tests passed (12 new required-policy checks). Real Node parsing
+and controlled transport/host fixtures verify phase requests, early-final rejection, no retry,
+exact historical evidence, offline/actual root requirements and preserved markers. Actual
+pinned-engine enforcement and model repair remain pending.
