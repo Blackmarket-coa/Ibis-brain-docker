@@ -357,3 +357,22 @@ All 227 local model-lab tests passed (11 new snapshot-binding checks). Controlle
 with real Node parsing verifies exact IDs across immutable edits, unchanged schemas, strict
 wrong-ID rejection without retry/release, exact failed evidence, offline/actual root requirements
 and preserved markers. Actual Fedora/engine enum enforcement and model repair remain pending.
+
+## CODER-88 syntax failures recorded; CODER-89 richer evidence prepared offline
+
+Receipt b29c269762ba759abb9bccb0599a8c93ed6951e3e2413cad91f2ab0d7d9d7c77:
+seven real requests, two accepted syntax-invalid versions, three parses/zero behavioral runs,
+truncated final response, cleanup true. Native version phases progressed, but no task/model
+qualification passed. The final applied source still duplicates pendingsMap; final model prose
+about innerPromise is not parser evidence. PR 37 is merged. All spent budgets stay preserved.
+
+[SYNTAX_EVIDENCE.md](SYNTAX_EVIDENCE.md) prepares CODER-89: new parse-only identifier/line
+feedback plus at most five exact approved source lines, explicit long-line omissions, strict
+schema/source/hash binding and bounded output. Bind both actual accepted sources and replay
+six parser cases with existing pinned Node restrictions. No source edits, behavior tests, model
+call, live-profile replacement, package/download or production change. Both pauses remain.
+
+All 239 local model-lab tests passed (12 new evidence checks). Actual Node parsing verified
+identifier/source-window accuracy, no execution, malformed/forged metadata rejection and honest
+omissions. Controlled source/scanner/container fixtures verify full offline flow, historical
+application binding, cleanup invalidation and marker preservation. Fedora remains pending.
