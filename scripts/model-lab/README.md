@@ -338,3 +338,22 @@ All 216 local model-lab tests passed (12 new required-policy checks). Real Node 
 and controlled transport/host fixtures verify phase requests, early-final rejection, no retry,
 exact historical evidence, offline/actual root requirements and preserved markers. Actual
 pinned-engine enforcement and model repair remain pending.
+
+## CODER-86 wrong ID rejected; CODER-87/88 exact-target schemas prepared
+
+Exact failed receipt 045298ca08a3a506f55311a4cb77f679255da01cd644c6a1efebc45c7cd12f74:
+required tool choice produced read_source, but Next changed one character of the assigned
+snapshot ID. The host correctly rejected it before source release, parsing or edits. One
+actual request/response, cleanup true. PR 36 is merged; all earlier failures remain preserved.
+
+[SNAPSHOT_BOUND_NATIVE_PHASES.md](SNAPSHOT_BOUND_NATIVE_PHASES.md) constrains read/test IDs
+and edit parent IDs to singleton current-ID enums, refreshed after immutable edits. No model
+argument rewriting or relaxed host check. --with-model combines CODER-87 saved-byte/schema
+controls with one bounded CODER-88 actual trial. All other source/prompt/model/tool/test/budget
+settings stay the same. Engine enum enforcement and actual repair remain pending. Both pauses
+and broad qualification remain open; no downloads, installations or production changes.
+
+All 227 local model-lab tests passed (11 new snapshot-binding checks). Controlled transport
+with real Node parsing verifies exact IDs across immutable edits, unchanged schemas, strict
+wrong-ID rejection without retry/release, exact failed evidence, offline/actual root requirements
+and preserved markers. Actual Fedora/engine enum enforcement and model repair remain pending.
