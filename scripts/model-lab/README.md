@@ -376,3 +376,22 @@ All 239 local model-lab tests passed (12 new evidence checks). Actual Node parsi
 identifier/source-window accuracy, no execution, malformed/forged metadata rejection and honest
 omissions. Controlled source/scanner/container fixtures verify full offline flow, historical
 application binding, cleanup invalidation and marker preservation. Fedora remains pending.
+
+## CODER-89 verified; combined native evidence integration/trial prepared
+
+Exact receipt f642c6812f04e3c8985caf004aa0279fc73ad7c1540103b810e70c13da6b9fd3
+verified six offline parser controls, pendingsMap in all three saved versions at 64/64/65,
+exact source context, no model call and owned cleanup. PR 38 is merged; CODER-88 stays failed.
+
+[NATIVE_EVIDENCE_EPISODE.md](NATIVE_EVIDENCE_EPISODE.md) prepares CODER-90 controlled native
+feedback integration and optional CODER-91 actual trial. Preserve the qualified parser/evidence
+validator, current-ID schemas, required tools, model transport/prompt/settings/tests/budgets.
+Validate richer replies against exact approved bytes; separate controlled and actual execution
+counts and require a fresh actual snapshot. --with-model combines controls and the bounded trial
+without an extra offline job. No reference/guide/private results enter actual context. Both
+pauses remain; actual Fedora/model result pending and broad qualification stays open.
+
+All 254 local model-lab tests passed (15 new integration checks), including actual Node
+parser/behavior/private controls and controlled transport. Rich context reconstruction, cache
+isolation, source revocation, separate fresh-model counts, failure-before-model, missing usage,
+private failure, cleanup and exact evidence binding are covered. No actual Next outcome claimed.
