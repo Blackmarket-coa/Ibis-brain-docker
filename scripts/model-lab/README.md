@@ -414,3 +414,21 @@ public host evidence and final JSON rejection are bound; actual Node oracles ver
 and candidate results, with diagnostic/private-failure semantics, cleanup/guard invalidation
 and markers. Exact-hash local reconstruction passed public 8/8 and independent 3/3; Fedora
 audit remains pending and CODER-91 is not retroactively accepted.
+
+## CODER-93/94: host terminal receipts after verified CODER-92
+
+Fedora CODER-92 passed, exact receipt
+`974ab1036e0f425e410a4c218453b86b40075f251a209c8ce0b804f84a5a3f7b`:
+unchanged saved source passed public 8/8 and independent 3/3, no model calls, clean teardown.
+CODER-91's failed final reporting remains failed. This supersedes the pending audit status above.
+
+[HOST_TERMINAL_EPISODE.md](HOST_TERMINAL_EPISODE.md) declares a new completion policy:
+require native read/edit/current tests, derive terminal truth from cached host execution, then
+independent checks and final guards. No redundant model-final JSON echo or text-tool execution.
+Optional --with-model runs offline controls first, then a separate bounded actual episode from
+the original invalid source with unchanged model/tool/test budgets. No broad qualification,
+production/owner-service change, download or worker enablement; both pauses remain required.
+
+Validation: all 287 local model-lab tests passed, including 24 new terminal-receipt tests.
+Real Node oracles run locally with controlled scanner/container/model observations; no actual
+Next outcome is claimed. Fedora controls and the separately budgeted model trial are pending.
