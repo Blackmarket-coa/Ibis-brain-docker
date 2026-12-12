@@ -432,3 +432,24 @@ production/owner-service change, download or worker enablement; both pauses rema
 Validation: all 287 local model-lab tests passed, including 24 new terminal-receipt tests.
 Real Node oracles run locally with controlled scanner/container/model observations; no actual
 Next outcome is claimed. Fedora controls and the separately budgeted model trial are pending.
+
+## CODER-94 verified; CODER-95 fresh graph-task controls prepared
+
+Exact Fedora receipt `9094948098194b5440dc0a943240a12823c35acb0768517aee188150fff53365`
+records the complete known assisted repair: four model requests/responses, one submission,
+zero repairs, public/independent pass, host finalization without model echo and clean teardown.
+PR 41 is merged. This supersedes the pending CODER-94 statement above. Exact source and diff
+review passed for the promise-returning-loader contract; synchronous throws remain outside it.
+
+[FRESH_PLAN_CONTROLS.md](FRESH_PLAN_CONTROLS.md) prepares CODER-95: a new dependency-planning
+family with explicit validation, stable topological ordering, cycles, input preservation and
+fresh results. Freeze independent heap/permutation oracles before any inference. Require
+reference success, baseline failure and five intended mutations to fail both public/private
+suites across fourteen real runtimes. Offline only; no model trial or worker connection yet.
+Both pauses and broad qualification stay open. Existing source/profile/image pins remain intact.
+
+Validation: all 309 local model-lab tests passed (22 new planner checks), including actual
+Node public/private controls and independent host-oracle agreement. Fresh frozen arrays are
+accepted, while shared mutable results, primitive throws, asynchronous APIs and bounded loops
+cannot pass the declared contract. Scanner/container observations are controlled fixtures;
+Fedora task-control qualification and actual fresh-task model performance remain pending.
