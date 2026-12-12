@@ -395,3 +395,22 @@ All 254 local model-lab tests passed (15 new integration checks), including actu
 parser/behavior/private controls and controlled transport. Rich context reconstruction, cache
 isolation, source revocation, separate fresh-model counts, failure-before-model, missing usage,
 private failure, cleanup and exact evidence binding are covered. No actual Next outcome claimed.
+
+## CODER-91 candidate passed public tests; final reporting failed; offline audit prepared
+
+Receipt 0b2b945c6a569ea4cd08f0f7944920aaafd8a3584d5089e2e1a9dee378fefc06:
+one actual submitted fix passed all eight groups, then non-native tool markup failed strict
+final JSON decoding. Independent candidate checks were not reached. Five actual requests,
+cleanup true. Keep the historical failure and marker unchanged. PR 39 is merged.
+
+[SAVED_EVIDENCE_CANDIDATE_AUDIT.md](SAVED_EVIDENCE_CANDIDATE_AUDIT.md) prepares CODER-92:
+bind exact native/applied source/public host evidence and failed final response; scan and
+retest unchanged source with public and independent checks plus reference/mutation controls.
+No new model call/source edit. Audit completion and candidate check results are distinct;
+no retrospective task pass or broad qualification. Both pauses remain set.
+
+All 263 local model-lab tests passed (9 new saved-candidate checks). Native/applied source,
+public host evidence and final JSON rejection are bound; actual Node oracles verify controls
+and candidate results, with diagnostic/private-failure semantics, cleanup/guard invalidation
+and markers. Exact-hash local reconstruction passed public 8/8 and independent 3/3; Fedora
+audit remains pending and CODER-91 is not retroactively accepted.
