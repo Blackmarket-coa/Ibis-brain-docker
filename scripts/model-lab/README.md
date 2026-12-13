@@ -662,3 +662,21 @@ Actual Fedora model outcome pending; controlled and model executions remain sepa
 
 All 23 targeted and 451 complete local model-lab tests passed (full suite: 368.171 seconds).
 Mocked model transport and real Node oracles are distinct from the pending Fedora model trial.
+
+## CODER-101 rejected; offline saved-source diagnosis prepared
+
+Exact receipt 440968b6372b33390476e4273d0f44b2a6ba342120ee4e06cab6e94f9511fd75
+recorded six native responses, two submissions/one repair, public failure and no private
+candidate execution. First submission failed wiring/CLI validation; second was a runtime
+failure. Cleanup passed and no infrastructure/guard error was recorded. Preserve the failure.
+
+[MOBILE_FAILURE_AUDIT.md](MOBILE_FAILURE_AUDIT.md) prepares CODER-102: bind both exact saved
+bundles/native submissions/public histories/usage/terminal/patch, compile without evaluation
+and replay the unchanged public oracle. Reference/duplicate-export/unwired/unknown-flag controls
+separate compiler and behavioral observations. Six compile runs/twelve modules, six public
+executions and no new independent tests or model work are expected. No generated repair,
+retroactive acceptance, downloads, paid APIs, worker connection or live changes. Both pauses.
+Actual Fedora audit pending; diagnosis success cannot qualify either rejected candidate.
+
+All 79 scoped mobile tests passed in 129.056 seconds, including 14 new audit/compiler checks.
+Real local compiler/public controls and mocked transport do not claim a saved-server replay.
