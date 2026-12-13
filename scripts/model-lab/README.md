@@ -475,3 +475,26 @@ transport fixtures. Exact scope, cached/source-bound truth, syntax versus behavi
 echo, first-submission versus repaired success, private exclusion, fourteen-report binding,
 revocation/secret/stale/no-op denials, usage/cleanup/final-guard failures and preserved markers
 are covered. Actual Fedora/Next fresh-task performance remains pending.
+
+## CODER-96 reviewed; real repository task controls prepared
+
+Fedora CODER-96 receipt `328b667a8fb3e9aec4582e488ccbdf837ea72313f75a1aeea3cc4c599811145b`
+verified the fresh planner on its first submission: four model requests, no repair, public/private
+pass, host finalization and clean teardown. Exact source/diff review and local replay also passed.
+PR 43 is merged; this supersedes its pending result above. Broad coding remains unqualified.
+
+[REPOSITORY_UPDATE_CONTROLS.md](REPOSITORY_UPDATE_CONTROLS.md) prepares CODER-97: an actual
+pinned repository defect in scripts/update_all.sh (failed build can be followed by up, caller-cwd
+selection and committed CRLF). Qualify independent control matrices in a disposable Bash fixture
+with fake Docker only, no daemon socket/real project/services. Require reference success, original,
+explicit LF-only diagnostic and five intended mutation failures across sixteen public/private
+runtimes. Verify exact Git commit/blob/working source and preserve all original bytes and both
+pauses. No model trial, actual Compose operation or repository repair is launched by this step.
+
+Validation: all 354 local model-lab tests passed (19 new repository-task checks). Actual
+Node/Bash/SourceGate controls reproduce the original and LF-only failure, discriminate all
+sixteen public/private runs, accept equivalent explicit exit checks, preserve exit/cwd/argv,
+and reject project permission writes, hangs and broken observation frames. Git source/blob/
+symlink checks, exact prior accepted-source/host evidence, offline/no-model status semantics,
+private/cleanup/final-lineage failures and attempt markers are covered. Scanner/container/host
+observations in flow tests are fixtures; Fedora control qualification remains pending.
