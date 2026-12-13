@@ -599,3 +599,16 @@ enablement. Original target/task/oracles and all historical qualification profil
 All 22 targeted native tests and all 386 local model-lab tests passed. Local actual Bash control
 execution is separate from controlled Docker/HTTP/model observations. New native integration
 and actual Next result remain pending on Fedora; a successful patch still needs human review.
+
+## CODER-98 repaired success reviewed and archived
+
+Owner receipt 25971d32bc7a7ad40cae218cae2fcb95aa8afc62fc367af1649d9b59f99c4289
+reports six actual requests/responses, two submissions/one repair, public/private pass,
+owned cleanup and no errors. The first candidate failed exact build exit-status checks;
+the repair passed. Keep the original status awaiting_review and both coding pauses.
+
+[CODER98_REVIEW.md](CODER98_REVIEW.md) records contract review of the exact 540-byte source
+bb6d408a2b2b9c79a4b4bbe33c928ee21f6199b6778fc572711fb922f3c37a3e, archived separately
+from the real updater. Local replay passed 73 public/192 existing private assertions with
+fake Docker; it is not a fresh holdout or autonomous reviewer qualification. The live target
+and all qualified source/profile code remain unchanged. No new inference or production change.

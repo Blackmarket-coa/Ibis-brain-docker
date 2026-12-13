@@ -1,0 +1,62 @@
+{
+  "origin": "local-fixed-oracle-review-replay",
+  "source_sha256": "bb6d408a2b2b9c79a4b4bbe33c928ee21f6199b6778fc572711fb922f3c37a3e",
+  "source_bytes": 540,
+  "owner_supplied_trial_manifest_sha256": "25971d32bc7a7ad40cae218cae2fcb95aa8afc62fc367af1649d9b59f99c4289",
+  "runtime": "host-trusted-fixture",
+  "node": "v24.24.0",
+  "bash": "GNU bash, version 5.2.37(1)-release (x86_64-pc-linux-gnu)",
+  "model_calls_made_by_this_review": 0,
+  "real_compose_executed": false,
+  "production_changes": false,
+  "public_replay": {
+    "passed": true,
+    "groups": [
+      {
+        "name": "arguments",
+        "passed": true
+      },
+      {
+        "name": "build_failure",
+        "passed": true
+      },
+      {
+        "name": "caller_directory",
+        "passed": true
+      },
+      {
+        "name": "happy_path",
+        "passed": true
+      },
+      {
+        "name": "source_format",
+        "passed": true
+      },
+      {
+        "name": "up_failure",
+        "passed": true
+      }
+    ],
+    "assertions": 73,
+    "runtime_exit": 0
+  },
+  "existing_private_suite_replay": {
+    "passed": true,
+    "groups": [
+      {
+        "name": "argument_matrix",
+        "passed": true
+      },
+      {
+        "name": "failure_matrix",
+        "passed": true
+      },
+      {
+        "name": "path_boundaries",
+        "passed": true
+      }
+    ],
+    "assertions": 192,
+    "runtime_exit": 0
+  }
+}
