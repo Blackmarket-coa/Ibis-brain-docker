@@ -10,6 +10,7 @@ from unittest.mock import patch
 import qualify_repo_update as lab
 from reservation_verifier import Protocol
 import test_coding_episode as fixture
+from repo_update_fixture_runtime import launch
 
 
 def report(passed=True,private=False):return {'passed':passed,'runtime_exit':0,'assertions':1,'groups':[{'name':n,'passed':passed} for n in sorted(lab.task.PRIVATE_GROUPS if private else lab.task.GROUPS)]}
@@ -29,13 +30,8 @@ class RepositoryUpdateTests(unittest.TestCase):
         self.Controller=Controller
     def verify_node(self,source,private=False):
         folder=Path(tempfile.mkdtemp(dir=self.root));target=folder/lab.task.TARGET;target.parent.mkdir();target.write_bytes(source.encode())
-        process=sp.Popen(['node','--max-old-space-size=64',str(lab.ROOT/'update-worker.mjs'),str(folder)],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL,bufsize=0)
-        try:
+        with launch(folder,lab.ROOT/'update-worker.mjs') as process:
             r=lab.task.Verifier(Protocol(process),source,private).run();process.stdin.close();self.assertEqual(process.wait(timeout=10),0);r['runtime_exit']=0;return r
-        finally:
-            if process.poll() is None:process.kill();process.wait(timeout=5)
-            process.stdout.close()
-            if not process.stdin.closed:process.stdin.close()
     def test_exact_pinned_original_bytes_and_crlf_are_preserved(self):
         raw=lab.task.source();self.assertEqual(len(raw),68);self.assertIn(b'\r\n',raw)
         self.assertEqual(hashlib.sha256(raw).hexdigest(),lab.task.SOURCE_SHA)

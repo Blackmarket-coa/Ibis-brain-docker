@@ -498,3 +498,24 @@ and reject project permission writes, hangs and broken observation frames. Git s
 symlink checks, exact prior accepted-source/host evidence, offline/no-model status semantics,
 private/cleanup/final-lineage failures and attempt markers are covered. Scanner/container/host
 observations in flow tests are fixtures; Fedora control qualification remains pending.
+
+## CODER-97 Fedora preflight stopped; fixture launcher corrected
+
+The supplied Fedora log ends with five of 354 host-preflight tests failing before shell-worker
+readiness, with no service launch shown. Tests had invoked the guarded Bash adapter directly
+on the Docker host. A controlled visible-socket reproduction exits 2 before ready, matching
+the failure shape; actual socket visibility was not printed by that log. Keep the failure and
+all worker/task/oracle/pin guards intact. This is not a model or actual Compose failure.
+
+The fixture launcher now uses the existing pinned isolated Node container whenever Docker is
+available, refuses a visible socket without isolation, and has no fallback after Docker failure.
+The no-Docker/no-socket local branch is for trusted unit controls only. All tests stay required;
+resource limits, narrow read-only mounts and exact-name/owner-label cleanup are checked.
+The CODER-97 production runner, task source and verification profile remain byte-identical.
+Fedora retry is conditional on its attempt marker being absent; no marker reset is authorized.
+
+Correction validation: all 360 local model-lab tests passed (six new fixture-runtime checks).
+Actual local execution used trusted no-Docker/no-socket Node/Bash fixtures; Docker selection,
+mount/resource flags and owned cleanup are controlled checks. The unchanged worker's socket
+refusal was reproduced before readiness. Actual Fedora container execution and CODER-97
+qualification remain pending; no safety guard/oracle/qualification profile was relaxed.
