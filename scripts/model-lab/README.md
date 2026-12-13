@@ -545,3 +545,15 @@ Node/Bash fixtures executed the shell controls. Docker
 command flags and identity rejection are checked with controlled observations; actual Docker
 execution is unavailable locally. The owner's isolated Fedora capability probe passed, but the
 full corrected Fedora preflight and offline component qualification remain pending.
+
+## Fixture stdin correction after the Bash-capable image probe
+
+The Fedora retry at 55ecaf4 verified the exact cached Linux/amd64 image, then ran 362 tests
+and stopped with five errors during protocol calls. The fixture worker now reached readiness
+but exited 0 with empty stderr before completing requests. No CODER-97 journal entries were
+present. The fixture docker run command omitted -i, closing stdin before the interactive
+host request/response sequence. Add -i and require it in the command regression check.
+The actual qualifier already specifies -i; its source/profile, runtime pin, worker, task and
+oracles are unchanged by this correction. Preserve the failed logs, all markers and both pauses.
+Local validation: all 27 targeted repository/runtime tests passed. Actual Docker stdin lifetime
+and the full corrected preflight remain to be checked on Fedora; no model or Compose ran.
