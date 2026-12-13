@@ -5,6 +5,8 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {join,resolve} from 'node:path';
 if(!existsSync('/bin/bash')||existsSync('/var/run/docker.sock')||existsSync('/run/docker.sock'))process.exit(2);
+const scratchBase=process.argv[3]??'/tmp';
+if(!['/tmp','/shell-fixtures'].includes(scratchBase))process.exit(2);
 const source=readFileSync(join(process.argv[2],'scripts/update_all.sh'),'utf8');
 if(Buffer.byteLength(source)>4000)process.exit(2);
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -17,7 +19,7 @@ function run(p) {
  if(!Number.isInteger(p.build)||!Number.isInteger(p.up)||p.build<0||p.build>255||p.up<0||p.up>255||
     !['root','scripts','outside'].includes(p.where)||!['normal','spaces','metachar'].includes(p.name)||
     !Array.isArray(p.args)||p.args.length>4||p.args.some(s=>typeof s!=='string'||s.length>512))throw new Error('invalid fixture');
- const scratch=mkdtempSync('/tmp/ibis-update-'),names={normal:'project',spaces:'project with spaces',metachar:'project ; $(not-a-command) [x]'};
+ const scratch=mkdtempSync(join(scratchBase,'ibis-update-')),names={normal:'project',spaces:'project with spaces',metachar:'project ; $(not-a-command) [x]'};
  const root=join(scratch,names[p.name]),scripts=join(root,'scripts'),outside=join(scratch,'outside'),bin=join(scratch,'bin'),trace=join(scratch,'trace.jsonl');
  for(const dir of [root,scripts,outside,bin])mkdirSync(dir,{recursive:true});
  const target=join(scripts,'update_all.sh');writeFileSync(target,source);writeFileSync(join(root,'compose.yml'),'# Inert fixture only. No daemon or real Compose configuration.\n');

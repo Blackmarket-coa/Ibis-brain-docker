@@ -11,7 +11,7 @@ import subprocess as sp
 import tempfile
 import uuid
 
-from repo_update_runtime import IMAGE
+from repo_update_runtime import IMAGE, SCRATCH, scratch_options
 LABEL='bmc.owner=repo-update-unit-fixture'
 
 
@@ -30,9 +30,9 @@ def command(docker,name,source,runner):
     return [docker,'run','-i','--rm','--pull=never','--name',name,'--label',LABEL,'--network=none','--read-only',
         '--cap-drop=ALL','--security-opt','no-new-privileges','--security-opt','label=disable','--user','65534:65534',
         '--cpus=1','--memory=256m','--memory-swap=256m','--pids-limit=64','--tmpfs','/tmp:rw,nosuid,nodev,size=64m',
-        '--mount',f'type=bind,src={source},dst=/candidate,readonly',
+        *scratch_options(),'--mount',f'type=bind,src={source},dst=/candidate,readonly',
         '--mount',f'type=bind,src={runner},dst=/runner.mjs,readonly','--entrypoint=node',IMAGE,
-        '--max-old-space-size=128','/runner.mjs','/candidate']
+        '--max-old-space-size=128','/runner.mjs','/candidate',SCRATCH]
 
 
 def cleanup(docker,name):

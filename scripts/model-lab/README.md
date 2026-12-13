@@ -557,3 +557,27 @@ The actual qualifier already specifies -i; its source/profile, runtime pin, work
 oracles are unchanged by this correction. Preserve the failed logs, all markers and both pauses.
 Local validation: all 27 targeted repository/runtime tests passed. Actual Docker stdin lifetime
 and the full corrected preflight remain to be checked on Fedora; no model or Compose ran.
+
+## Confirmed noexec scratch mount and task-specific executable fixture area
+
+The corrected Fedora preflight at 9e3db24 completed the protocol but rejected the trusted
+reference: argument handling and source format passed; every group invoking mock Docker failed
+the command-trace assertion. No CODER-97 service launch was shown. A separate isolated probe
+returned mock_error=EACCES, null status and /tmp options rw,nosuid,nodev,noexec,relatime.
+Thus the trusted mock executable could not run from the existing /tmp mount.
+
+Add a separate /shell-fixtures tmpfs, bounded to 64 MiB with rw,exec,nosuid,nodev,mode=1777,
+only for this task's fixture and qualifier containers. Leave their /tmp configuration and all
+historical runtime/Session profiles unchanged. Pass that fixed scratch root explicitly to the
+shell worker; reject unapproved roots. Trusted local no-Docker fixtures retain /tmp. The actual
+qualifier inspects the exact declared scratch mount before starting the worker, records it in
+the receipt and fingerprints the changed task runtime/worker/qualifier sources. Keep image,
+stdin, non-root identity, no network/socket, read-only source/runner mounts, capability drop,
+no-new-privileges, resource limits, original 68-byte script, task contract and all oracles.
+
+Validation: all 29 targeted local repository/runtime tests passed, including exact scratch
+inspection refusal and unapproved-root rejection. The full 364-test model-lab suite also passed.
+Local shell execution uses trusted Node/Bash; actual Docker is unavailable locally. The owner's
+noexec probe is real Fedora evidence; the corrected executable scratch profile and full Fedora
+preflight/component qualification remain pending. No downloads, inference, real Compose or
+production changes; both pauses and all historical attempt markers remain intact.

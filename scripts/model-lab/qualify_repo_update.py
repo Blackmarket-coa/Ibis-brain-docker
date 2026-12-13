@@ -68,10 +68,11 @@ class Benchmark(previous.Benchmark):
         (directory/'scan-receipt.json').write_text(json.dumps(gate.receipt,indent=2)+'\n');return gate
     def verify_update(self,label,gate,private=False):
         gate.current();gate.verify_copy();self.session.guard();directory=self.work/label;directory.mkdir();self.counts['independent' if private else 'public']+=1
-        identifier=self.session.create(label,runtime.IMAGE,['-i','--entrypoint=node','--mount',f'type=bind,src={gate.cache},dst=/candidate,readonly',
+        identifier=self.session.create(label,runtime.IMAGE,['-i','--entrypoint=node',*runtime.scratch_options(),'--mount',f'type=bind,src={gate.cache},dst=/candidate,readonly',
             '--mount',f'type=bind,src={self.runner},dst=/runner.mjs,readonly'],
-            ['--max-old-space-size=128','/runner.mjs','/candidate'],memory=256*1024**2,cpus=1,
+            ['--max-old-space-size=128','/runner.mjs','/candidate',runtime.SCRATCH],memory=256*1024**2,cpus=1,
             mounts={'/candidate':(str(gate.cache),False),'/runner.mjs':(str(self.runner),False)})
+        runtime.verify_scratch(json.loads(old.isolation.docker('inspect',identifier))[0])
         process=None
         try:
             with (directory/'runtime.log').open('wb') as err:
@@ -108,7 +109,7 @@ def controls(controller):
 
 def evaluate(base,work,binding):
     r={'stage':'real-repository-update-controls-97','passed':False,'component_qualified':False,'models_evaluated':False,
-        'model_requests_started':0,'model_generations':0,'shell_runtime_image':runtime.IMAGE,'repository_files_edited':False,'historical_attempt_changed':False,
+        'model_requests_started':0,'model_generations':0,'shell_runtime_image':runtime.IMAGE,'shell_scratch_tmpfs':runtime.SCRATCH+':'+runtime.SCRATCH_OPTIONS,'repository_files_edited':False,'historical_attempt_changed':False,
         'model_qualified':False,'candidate_qualified':False,'automatic_coding_enabled':False,'worker_connected':False,
         'production_services_changed':False,'real_docker_compose_executed':False,'previous_episode_binding':binding,'status':'blocked'}
     frozen=snapshot();controller=None;trace=Trace(r)
