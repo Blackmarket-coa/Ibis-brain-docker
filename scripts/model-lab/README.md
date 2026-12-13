@@ -627,3 +627,21 @@ updates. Bind exact CODER-98 receipt/source/report/usage evidence; preserve both
 old markers. Same cached Node image, no dependencies, downloads, model call or live native
 project/production writes. All 19 targeted and 405 local model-lab tests passed; actual Fedora
 component outcome pending. This stage does not implement or enable native multi-file coding.
+
+## CODER-99 verified; native bundle integration prepared offline
+
+Exact receipt e7875b779d47fd386c224d1aec3333bb5117d650b2f30487911af599b41c6bde
+qualified eight public/eight private controls, owned cleanup and no errors. Reference checks
+passed 163 public/164 private assertions; all 405 Fedora preflight tests passed. No model.
+
+[NATIVE_MOBILE_BUNDLE_INTEGRATION.md](NATIVE_MOBILE_BUNDLE_INTEGRATION.md) prepares CODER-100:
+exact two-file submission schemas, atomic whole-bundle source gates, current IDs, mandatory
+tests, bounded helper-only repair, defensive caches, host-derived bundle terminals and one-shot
+private acceptance. Controlled one-bundle/repair flows use eight turns/ten valid native calls,
+three submissions and five public/two private executions across two separate fixture episodes.
+No model transport or generations. Both pauses and every prior marker remain intact.
+
+All 23 targeted and 428 local checks passed; actual Fedora integration pending. The qualified
+task/worker/oracles/images and all single-file profiles remain unchanged. No downloads, paid
+APIs, real native project writes or production changes. A later actual multi-file model trial
+must bind the successful integration receipt first.
