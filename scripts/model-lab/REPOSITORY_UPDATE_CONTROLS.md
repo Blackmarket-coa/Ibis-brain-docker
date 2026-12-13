@@ -106,3 +106,29 @@ selection, refusal without isolation, resource/mount flags, exact owned cleanup 
 unchanged worker's visible-socket rejection. All tests remain required. Local actual Docker
 execution is unavailable; Fedora container execution and CODER-97 qualification remain pending.
 The operator block checks coder-97-once is absent before starting; it never removes a marker.
+
+## Confirmed Bash capability correction
+
+The second Fedora preflight ran 360 tests and stopped with five Docker fixture startup errors
+(exit 2, empty bounded stderr); it did not launch CODER-97. A separate isolated probe confirmed
+that the historical Node 24 Alpine image has no /bin/bash or /usr/bin/bash and no visible Docker
+sockets. Missing Bash explains the isolated startup failure. The earlier host-socket explanation
+was a hypothesis, not a verified Fedora finding; retain both failed logs without changing them.
+
+The cached image sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+was probed on Fedora: Node v24.22.3, x64, /bin/bash available, Bash 5.2.15(1)-release exits 0,
+and neither Docker socket visible. repo_update_runtime.py pins this task-specific image by
+content ID and rejects a different ID, non-linux OS or non-amd64 architecture before creating
+the attempt marker. Fixtures and actual shell controls override the entrypoint to Node.
+The new runtime module is included in the qualification source/profile fingerprint and the
+receipt records shell_runtime_image. Historical Node/model/planner profiles remain unchanged;
+update-worker.mjs, socket guard, original script bytes, task contract and oracles are unchanged.
+No image pull/build or model call is added. Run all required tests on Fedora before launching
+CODER-97, only if coder-97-once is absent. Never delete/reset it. Both pauses stay set.
+
+Validation: the full 361-test local model-lab suite passed; after the final receipt-field and
+pre-marker regression additions, all 27 targeted repository-runtime tests passed. Trusted local
+Node/Bash fixtures executed the shell controls. Docker
+command flags and identity rejection are checked with controlled observations; actual Docker
+execution is unavailable locally. The owner's isolated Fedora capability probe passed, but the
+full corrected Fedora preflight and offline component qualification remain pending.

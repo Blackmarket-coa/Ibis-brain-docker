@@ -9,6 +9,7 @@ import subprocess as sp
 import tempfile
 import qualify_plan_native as previous
 import repo_update_task as task
+import repo_update_runtime as runtime
 from source_gate import SourceGate
 from reservation_verifier import Protocol
 from episode_diagnostics import Trace
@@ -48,7 +49,7 @@ def bind_previous(base):
     return {'path':str(base/PATH),'sha256':SHA,'source_sha256':SOURCE_SHA,'profile_sha256':profile,'historical_attempts_preserved':True}
 
 
-def snapshot():return {**previous.snapshot(),**{n:old.sha((ROOT/n).read_bytes()) for n in ('repo_update_task.py','update-worker.mjs','qualify_repo_update.py')}}
+def snapshot():return {**previous.snapshot(),**{n:old.sha((ROOT/n).read_bytes()) for n in ('repo_update_task.py','update-worker.mjs','qualify_repo_update.py','repo_update_runtime.py')}}
 
 
 class Benchmark(previous.Benchmark):
@@ -67,9 +68,9 @@ class Benchmark(previous.Benchmark):
         (directory/'scan-receipt.json').write_text(json.dumps(gate.receipt,indent=2)+'\n');return gate
     def verify_update(self,label,gate,private=False):
         gate.current();gate.verify_copy();self.session.guard();directory=self.work/label;directory.mkdir();self.counts['independent' if private else 'public']+=1
-        identifier=self.session.create(label,old.isolation.NODE,['-i','--mount',f'type=bind,src={gate.cache},dst=/candidate,readonly',
+        identifier=self.session.create(label,runtime.IMAGE,['-i','--entrypoint=node','--mount',f'type=bind,src={gate.cache},dst=/candidate,readonly',
             '--mount',f'type=bind,src={self.runner},dst=/runner.mjs,readonly'],
-            ['node','--max-old-space-size=128','/runner.mjs','/candidate'],memory=256*1024**2,cpus=1,
+            ['--max-old-space-size=128','/runner.mjs','/candidate'],memory=256*1024**2,cpus=1,
             mounts={'/candidate':(str(gate.cache),False),'/runner.mjs':(str(self.runner),False)})
         process=None
         try:
@@ -107,7 +108,7 @@ def controls(controller):
 
 def evaluate(base,work,binding):
     r={'stage':'real-repository-update-controls-97','passed':False,'component_qualified':False,'models_evaluated':False,
-        'model_requests_started':0,'model_generations':0,'repository_files_edited':False,'historical_attempt_changed':False,
+        'model_requests_started':0,'model_generations':0,'shell_runtime_image':runtime.IMAGE,'repository_files_edited':False,'historical_attempt_changed':False,
         'model_qualified':False,'candidate_qualified':False,'automatic_coding_enabled':False,'worker_connected':False,
         'production_services_changed':False,'real_docker_compose_executed':False,'previous_episode_binding':binding,'status':'blocked'}
     frozen=snapshot();controller=None;trace=Trace(r)
@@ -145,7 +146,7 @@ def evaluate(base,work,binding):
 
 def main():
     os.umask(0o077);p=argparse.ArgumentParser(description=__doc__);p.add_argument('--base',type=Path,required=True);args=p.parse_args();base=args.base.absolute()
-    old.acquisition.guard(base,base/'models');binding=bind_previous(base);task.origin();old.compatibility.verify_images()
+    old.acquisition.guard(base,base/'models');binding=bind_previous(base);task.origin();old.compatibility.verify_images();runtime.verify_image(old.isolation.docker)
     with os.fdopen(old.acquisition.private_open(base/'fbm-coder-19/worker.lock',os.O_RDWR|os.O_CREAT),'r+') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         with (base/'coder-tools/coder-97-once').open('x') as marker:
