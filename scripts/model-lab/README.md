@@ -612,3 +612,18 @@ bb6d408a2b2b9c79a4b4bbe33c928ee21f6199b6778fc572711fb922f3c37a3e, archived separ
 from the real updater. Local replay passed 73 public/192 existing private assertions with
 fake Docker; it is not a fresh holdout or autonomous reviewer qualification. The live target
 and all qualified source/profile code remain unchanged. No new inference or production change.
+
+## CODER-99: two-file mobile policy controls prepared, no model
+
+CODER-98 remains a reviewed repaired success. [MULTI_FILE_MOBILE_CONTROLS.md](MULTI_FILE_MOBILE_CONTROLS.md)
+prepares a new contract in FBM's known mobile-updater family: extract strict primitive/safe
+numeric validation and argument policy into a shared module, and require the updater to use it.
+Capture the pinned public source, make the new helper explicit, bind both paths atomically and
+qualify host-side assertions over in-memory native fixtures before any later model trial.
+
+Sixteen public/private control executions discriminate baseline/reference and six mutants,
+including unused helper, coercion, overflow, flag bypass, partial write and one-config-only
+updates. Bind exact CODER-98 receipt/source/report/usage evidence; preserve both pauses and
+old markers. Same cached Node image, no dependencies, downloads, model call or live native
+project/production writes. All 19 targeted and 405 local model-lab tests passed; actual Fedora
+component outcome pending. This stage does not implement or enable native multi-file coding.
