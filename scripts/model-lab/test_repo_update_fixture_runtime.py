@@ -20,6 +20,7 @@ class FixtureRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.IMAGE,lab.runtime.IMAGE)
         self.assertNotEqual(runtime.IMAGE,lab.old.isolation.NODE)
         self.assertIn('--entrypoint=node',args)
+        self.assertIn('-i',args)  # Keep the request pipe open after the ready frame.
         for option in ('--pull=never','--network=none','--read-only','--cap-drop=ALL','no-new-privileges','65534:65534','--memory=256m','--memory-swap=256m','--pids-limit=64'):self.assertIn(option,args)
         mounts=[args[i+1] for i,x in enumerate(args) if x=='--mount'];self.assertEqual(len(mounts),2);self.assertTrue(all(x.endswith(',readonly') for x in mounts))
         self.assertNotIn('docker.sock',' '.join(args));self.assertIn('/tmp:rw,nosuid,nodev,size=64m',args)

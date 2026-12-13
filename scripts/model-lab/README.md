@@ -270,66 +270,7 @@ Controlled replies exercise the gateway; actual Fedora/Next repair remains pendi
 
 The submitted nested-map candidate had a duplicate lexical declaration; its attempted repair
 was byte-identical and correctly rejected. Preserve the failed receipt, first syntax failure,
-spent marker and both pauses. Independent final candidate checks were never reached.
-
-[EPISODE_DIAGNOSTICS.md](EPISODE_DIAGNOSTICS.md) bundles parse-only syntax category/location,
-source binding, trusted runtime-category mappings, explicit unchanged-source rejection and
-accurate first-failure phase/turn/submission records. The offline runner binds saved CODER-81
-bytes and checks six parser cases without evaluating source or loading a model. Helpers await
-separate integration; all old profile/code hashes and model budgets remain unchanged.
-
-All 177 local model-lab tests passed, including 12 new diagnostic tests. Actual Node
-parsing of the attached saved candidate returned duplicate_binding at line 64 with the
-original source hash. No model call or candidate repair occurred. Fedora remains pending.
-
-## CODER-82 verified; controlled native diagnostic integration prepared
-
-Exact receipt 7bd5a38ea4359095aad5c9b084cc107743470f784d32d0eb12a2abf8c5a60745:
-six parser controls, no inference, cleanup true, no errors. Saved syntax failure at line 64
-and explicit unchanged-source rejection were verified. PR 33 is merged.
-
-[NATIVE_DIAGNOSTIC_INTEGRATION.md](NATIVE_DIAGNOSTIC_INTEGRATION.md) prepares CODER-83:
-compose source-bound syntax feedback with fixed tests and the immutable native episode under
-a new profile. Six controlled native turns reproduce a syntax failure, then submit a trusted
-reference fixture and test/report its current result. Three parse invocations, two behavioral
-executions and separate final acceptance, plus cached/stale/no-op/final-truth denials. Zero
-model requests; this cannot be scored as a model repair or qualify the coding model. Both
-pauses and all earlier budgets remain intact. Actual Fedora integration remains pending.
-
-All 192 local model-lab tests passed (15 new integration tests), including actual Node
-syntax/behavior/private verification and controlled native dispatch. Local scanner/container
-observations are fixtures, not actual Fedora or model outcomes.
-
-## CODER-83 verified; actual CODER-84 diagnostic continuation prepared
-
-Receipt e98e4564bda742bb4d9a812433a2c08b795c322ff8b7012f07a91f6f80eb160e
-verified six controlled native turns, three parses, two behavioral executions, zero model
-requests, independent control pass and owned cleanup. Exact combined profile:
-c70efd4376d9dea2af27d4860be0b60a1753d18476814452c3452f3f30a99f83.
-PR 34 is merged; its fixture reference is not a model repair.
-
-[MODEL_DIAGNOSTIC_CONTINUATION.md](MODEL_DIAGNOSTIC_CONTINUATION.md) prepares an actual
-bounded Next attempt using that unchanged integration and the exact saved CODER-81 syntax-invalid
-source. Native read/test, at most two complete submissions/one repair, maximum eight requests,
-then independent final checks without further feedback. No reference/guidance enters model
-context. Same model/images/sampler/context/cores/permissions and existing guards; new coder-84-once
-preserves every historical budget. Actual Fedora/model outcome pending; both pauses remain.
-
-All 204 local model-lab tests passed (12 new live-wrapper checks). Controlled HTTP/model
-replies and host reports are fixtures; real Node parsing verifies syntax feedback. No local
-Next inference or Fedora repair result is claimed. Other qualified code/pins remain unchanged.
-
-## CODER-84 premature final failed; CODER-85/86 required-tool policy prepared
-
-Exact failed receipt 58ed1af31f85ad6337be5d4d2b23e7d08f5630c6f7a3bb20fc9664dccb4828a9:
-Next received the line-64 diagnostic, then returned a correct failure summary instead of
-submitting a repair. Zero edits/behavioral executions; completion guard correctly rejected it.
-Three actual model requests, one parser invocation, cleanup true. PR 35 is merged.
-
-[REQUIRED_NATIVE_PHASES.md](REQUIRED_NATIVE_PHASES.md) prepares exact saved-response replay
-and mandatory API tool selection, then optional actual bounded configuration trial. Initial
-read/test requires a native call; single-action phases force that approved function; terminal
-phase has no tools. Host rejection still applies, with no synthesized calls, fallback or extra
+spent marker and both pauses. Independent fin…1020 tokens truncated…synthesized calls, fallback or extra
 budget. Engine enforcement remains unverified until the actual run. --with-model combines
 CODER-85 controls and CODER-86 trial; same source/prompt/model/sampler/tools/tests/guards and
 both pauses. Preserve every earlier score/marker. Actual Fedora/model outcome pending.
@@ -545,3 +486,15 @@ Node/Bash fixtures executed the shell controls. Docker
 command flags and identity rejection are checked with controlled observations; actual Docker
 execution is unavailable locally. The owner's isolated Fedora capability probe passed, but the
 full corrected Fedora preflight and offline component qualification remain pending.
+
+## Fixture stdin correction after the Bash-capable image probe
+
+The Fedora retry at 55ecaf4 verified the exact cached Linux/amd64 image, then ran 362 tests
+and stopped with five errors during protocol calls. The fixture worker now reached readiness
+but exited 0 with empty stderr before completing requests. No CODER-97 journal entries were
+present. The fixture docker run command omitted -i, closing stdin before the interactive
+host request/response sequence. Add -i and require it in the command regression check.
+The actual qualifier already specifies -i; its source/profile, runtime pin, worker, task and
+oracles are unchanged by this correction. Preserve the failed logs, all markers and both pauses.
+Local validation: all 27 targeted repository/runtime tests passed. Actual Docker stdin lifetime
+and the full corrected preflight remain to be checked on Fedora; no model or Compose ran.

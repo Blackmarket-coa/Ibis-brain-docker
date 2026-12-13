@@ -27,7 +27,7 @@ def selected():
 
 
 def command(docker,name,source,runner):
-    return [docker,'run','--rm','--pull=never','--name',name,'--label',LABEL,'--network=none','--read-only',
+    return [docker,'run','-i','--rm','--pull=never','--name',name,'--label',LABEL,'--network=none','--read-only',
         '--cap-drop=ALL','--security-opt','no-new-privileges','--security-opt','label=disable','--user','65534:65534',
         '--cpus=1','--memory=256m','--memory-swap=256m','--pids-limit=64','--tmpfs','/tmp:rw,nosuid,nodev,size=64m',
         '--mount',f'type=bind,src={source},dst=/candidate,readonly',
