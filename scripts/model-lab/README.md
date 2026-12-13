@@ -645,3 +645,20 @@ All 23 targeted and 428 local checks passed; actual Fedora integration pending. 
 task/worker/oracles/images and all single-file profiles remain unchanged. No downloads, paid
 APIs, real native project writes or production changes. A later actual multi-file model trial
 must bind the successful integration receipt first.
+
+## CODER-100 verified; actual two-file model trial prepared
+
+Exact integration receipt ab4a718f199c4afadc85b69f9ad9489f06301d7999121cb80a3073c5f6af34ee
+passed eight controlled native turns/ten calls/three submissions across two fixture episodes,
+five public/two independent executions, cleanup and no errors. Zero model requests; both pauses.
+
+[NATIVE_MOBILE_MODEL_TRIAL.md](NATIVE_MOBILE_MODEL_TRIAL.md) prepares CODER-101: bind the
+exact integration and run existing local Next for at most eight requests/two complete two-file
+submissions/one repair. Current-state requests carry only current approved source and cached
+public feedback after read, with full audit history saved separately. Unchanged task/oracles,
+source gates, sampler, 8192-token context and resource limits; no downloads, paid APIs or live
+changes. Host-derived public/private acceptance and cleanup must pass before awaiting_review.
+Actual Fedora model outcome pending; controlled and model executions remain separately counted.
+
+All 23 targeted and 451 complete local model-lab tests passed (full suite: 368.171 seconds).
+Mocked model transport and real Node oracles are distinct from the pending Fedora model trial.
