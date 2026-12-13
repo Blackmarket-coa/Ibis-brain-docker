@@ -11,3 +11,16 @@ def verify_image(docker):
             or rows[0].get('Os') != 'linux'):
         raise ValueError('Exact cached repository shell runtime identity/platform differs')
     return {'id': IMAGE, 'architecture': 'amd64', 'os': 'linux'}
+
+
+SCRATCH = '/shell-fixtures'
+SCRATCH_OPTIONS = 'rw,exec,nosuid,nodev,size=64m,mode=1777'
+
+
+def scratch_options():
+    return ['--tmpfs', SCRATCH + ':' + SCRATCH_OPTIONS]
+
+
+def verify_scratch(info):
+    if info.get('HostConfig', {}).get('Tmpfs', {}).get(SCRATCH) != SCRATCH_OPTIONS:
+        raise ValueError('Repository shell fixture executable scratch profile differs')
