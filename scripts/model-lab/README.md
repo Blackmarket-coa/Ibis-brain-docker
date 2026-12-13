@@ -453,3 +453,25 @@ Node public/private controls and independent host-oracle agreement. Fresh frozen
 accepted, while shared mutable results, primitive throws, asynchronous APIs and bounded loops
 cannot pass the declared contract. Scanner/container observations are controlled fixtures;
 Fedora task-control qualification and actual fresh-task model performance remain pending.
+
+## CODER-95 verified; CODER-96 fresh native model trial prepared
+
+Fedora receipt `81e490e52e5d1144c5688820fb8d7725a2e410454cd4c6a2a4a500695c7033aa`
+verified all seven public/seven independent task controls, clean teardown, zero inference and
+no errors. PR 42 is merged. This supersedes the pending CODER-95 statement above.
+
+[FRESH_PLAN_NATIVE.md](FRESH_PLAN_NATIVE.md) prepares the actual model trial: explicit
+fresh-plan.mjs source/test profile, qualified parse-only evidence and fixed native phases,
+controlled one-edit/syntax-repair integration before engine loading, then one fresh-context
+Next episode from the unchanged broken baseline. Same model/settings/limits, maximum two
+submissions/one repair/eight requests, private final checks and host-derived terminal status.
+Separate first-submission success from repaired success and fixture from actual executions.
+No old profile/oracle/scope changes, guide/private/reference leakage, final model echo,
+production/owner-service change or worker enablement. Both pauses remain required.
+
+Validation: all 335 local model-lab tests passed (26 new planner-native checks). Actual Node
+oracles/parser and SourceGate controls combine with controlled scanner/container/model
+transport fixtures. Exact scope, cached/source-bound truth, syntax versus behavior, no final
+echo, first-submission versus repaired success, private exclusion, fourteen-report binding,
+revocation/secret/stale/no-op denials, usage/cleanup/final-guard failures and preserved markers
+are covered. Actual Fedora/Next fresh-task performance remains pending.
