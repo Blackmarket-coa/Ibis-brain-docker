@@ -123,10 +123,17 @@ class RepositoryUpdateTests(unittest.TestCase):
         with patch.object(lab,'SHA',lab.old.sha(blobs[lab.PATH])),patch.object(lab,'SOURCE_SHA',source_sha),patch.object(lab.previous,'bind_planner',return_value={}),patch.object(lab.old.reuse,'read_artifact',side_effect=lambda root,n:blobs[n] if n in blobs else reader(root,n)):
             self.assertTrue(lab.bind_previous(self.root)['historical_attempts_preserved']);blobs['host-terminal.json']+=b' '
             with self.assertRaises(ValueError):lab.bind_previous(self.root)
+    def test_wrong_shell_runtime_stops_before_attempt_marker(self):
+        for n in ('models','coder-tools','fbm-coder-19'):(self.root/n).mkdir()
+        with patch.object(lab.old.acquisition,'guard'),patch.object(lab,'bind_previous',return_value={}),patch.object(lab.task,'origin',return_value={}),patch.object(lab.old.compatibility,'verify_images'),patch.object(lab.runtime,'verify_image',side_effect=ValueError('runtime differs')),patch.object(lab,'evaluate') as run:
+            with patch('sys.argv',['repo-update','--base',str(self.root)]):
+                with self.assertRaises(ValueError):lab.main()
+            run.assert_not_called()
+        self.assertFalse((self.root/'coder-tools/coder-97-once').exists())
     def test_new_marker_preserves_prior_model_attempt_and_prevents_repeat(self):
         for n in ('models','coder-tools','fbm-coder-19'):(self.root/n).mkdir()
         old=self.root/'coder-tools/coder-96-once';old.write_text('preserved')
-        with patch.object(lab.old.acquisition,'guard'),patch.object(lab,'bind_previous',return_value={}),patch.object(lab.task,'origin',return_value={}),patch.object(lab.old.compatibility,'verify_images'),patch.object(lab,'evaluate',return_value={'passed':True}) as run:
+        with patch.object(lab.old.acquisition,'guard'),patch.object(lab,'bind_previous',return_value={}),patch.object(lab.task,'origin',return_value={}),patch.object(lab.old.compatibility,'verify_images'),patch.object(lab.runtime,'verify_image'),patch.object(lab,'evaluate',return_value={'passed':True}) as run:
             with patch('sys.argv',['repo-update','--base',str(self.root)]):
                 lab.main()
                 with self.assertRaises(FileExistsError):lab.main()

@@ -17,10 +17,17 @@ class FixtureRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.mode(None,False),'host-trusted-fixture')
     def test_pinned_docker_command_has_only_readonly_source_and_runner_mounts(self):
         args=runtime.command('/usr/bin/docker','owned','/tmp/source','/tmp/runner')
-        self.assertEqual(runtime.IMAGE,lab.old.isolation.NODE)
+        self.assertEqual(runtime.IMAGE,lab.runtime.IMAGE)
+        self.assertNotEqual(runtime.IMAGE,lab.old.isolation.NODE)
+        self.assertIn('--entrypoint=node',args)
         for option in ('--pull=never','--network=none','--read-only','--cap-drop=ALL','no-new-privileges','65534:65534','--memory=256m','--memory-swap=256m','--pids-limit=64'):self.assertIn(option,args)
         mounts=[args[i+1] for i,x in enumerate(args) if x=='--mount'];self.assertEqual(len(mounts),2);self.assertTrue(all(x.endswith(',readonly') for x in mounts))
         self.assertNotIn('docker.sock',' '.join(args));self.assertIn('/tmp:rw,nosuid,nodev,size=64m',args)
+    def test_shell_image_inspection_rejects_wrong_identity_platform_and_cardinality(self):
+        row={'Id':runtime.IMAGE,'Architecture':'amd64','Os':'linux'}
+        self.assertEqual(lab.runtime.verify_image(lambda *a:json.dumps([row]))['id'],runtime.IMAGE)
+        for rows in ([],[row,row],[dict(row,Id=lab.old.isolation.NODE)],[dict(row,Architecture='arm64')],[dict(row,Os='windows')]):
+            with self.assertRaises(ValueError):lab.runtime.verify_image(lambda *a:json.dumps(rows))
     def test_owned_cleanup_uses_exact_name_and_label(self):
         with patch.object(runtime.sp,'run',side_effect=[type('R',(),{'stdout':b'a'*64+b'\n'})(),None]) as call:
             runtime.cleanup('docker','owned')

@@ -11,7 +11,7 @@ import subprocess as sp
 import tempfile
 import uuid
 
-IMAGE='node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5'
+from repo_update_runtime import IMAGE
 LABEL='bmc.owner=repo-update-unit-fixture'
 
 
@@ -31,8 +31,8 @@ def command(docker,name,source,runner):
         '--cap-drop=ALL','--security-opt','no-new-privileges','--security-opt','label=disable','--user','65534:65534',
         '--cpus=1','--memory=256m','--memory-swap=256m','--pids-limit=64','--tmpfs','/tmp:rw,nosuid,nodev,size=64m',
         '--mount',f'type=bind,src={source},dst=/candidate,readonly',
-        '--mount',f'type=bind,src={runner},dst=/runner.mjs,readonly',IMAGE,
-        'node','--max-old-space-size=128','/runner.mjs','/candidate']
+        '--mount',f'type=bind,src={runner},dst=/runner.mjs,readonly','--entrypoint=node',IMAGE,
+        '--max-old-space-size=128','/runner.mjs','/candidate']
 
 
 def cleanup(docker,name):
