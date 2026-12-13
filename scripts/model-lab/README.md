@@ -680,3 +680,23 @@ Actual Fedora audit pending; diagnosis success cannot qualify either rejected ca
 
 All 79 scoped mobile tests passed in 129.056 seconds, including 14 new audit/compiler checks.
 Real local compiler/public controls and mocked transport do not claim a saved-server replay.
+
+## CODER-102 verified; controlled native compiler feedback prepared
+
+Exact audit receipt 81a63a169d6c088324658195e0dd532e8f29f20400c9a9545b8ef1f6fe302bbc
+passed six compiler runs/twelve modules and six public replays, zero private/model work,
+owned cleanup and no errors. The first saved bundle compiles but fails CLI/wiring; the second
+has duplicate helper export parseArgs. Both original candidates remain rejected.
+
+[NATIVE_MOBILE_COMPILER_INTEGRATION.md](NATIVE_MOBILE_COMPILER_INTEGRATION.md) prepares
+CODER-103: separately versioned native run_acceptance compiles both current files before
+behavior, returns bounded exact compiler evidence and skips behavior on invalid syntax.
+Source gates, atomic bundles, current-state requests, budgets and host-derived/private
+acceptance remain. Controlled trusted one-fix/helper-repair flows use five compiler runs,
+three public/two independent fixture executions; no model or generated repair. Both pauses.
+Actual Fedora integration pending; no downloads, paid APIs, live changes or promotion.
+
+All 23 new checks passed; a diagnostic rerun of all 102 scoped mobile checks passed.
+An earlier unchanged simulated-repair test failed once and passed in isolation. One existing
+100 ms VM timeout was observed in the rerun; its relation to the earlier failure is unconfirmed.
+No oracle or time limits changed. Fedora preflight remains required before offline execution.
