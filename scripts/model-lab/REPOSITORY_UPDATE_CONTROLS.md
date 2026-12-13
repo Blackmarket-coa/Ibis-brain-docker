@@ -79,3 +79,30 @@ run the patched update script on the server or merge/deploy it as part of qualif
 No such next model trial is implemented or launched by this step. Broad/repeated/reviewer/
 unattended readiness stays open. Local real Node/Bash/SourceGate controls use controlled Docker/
 scanner/host observations; the actual Fedora result is pending. README records local test counts.
+
+## Fedora host-preflight launcher correction
+
+The original Fedora preflight ran 354 tests and stopped with five shell-fixture startup errors
+before any CODER-97 service launch was shown. The test helper started update-worker.mjs directly
+on the host, while that worker intentionally rejects a visible Docker daemon socket before its
+ready frame. A controlled Node reproduction of socket visibility returns exit 2 and no ready
+frame. This explains the observed shape; host socket visibility itself was not included in the
+supplied log and remains an inference until the new runtime-selection check runs on Fedora.
+
+Preserve the failed checkout/lab-tests.log. Do not disable the socket guard, hide/remove the
+host socket, skip tests, reset attempt markers or reinterpret fixture failures as model results.
+The qualification worker/task/reference/private oracles/pins are unchanged. The correction is
+only the unit-test launch path and its tests. When Docker is available, Bash fixture tests use
+the existing pinned Node image with --pull=never, no network/socket, read-only narrow source and
+copied trusted-runner mounts, UID 65534, dropped capabilities/no-new-privileges, one CPU/256 MiB,
+no swap, 64 PIDs and private tmpfs. Permissions change only on disposable fixture copies.
+A random exact container name plus owner label restrict cleanup; startup diagnostics retain
+bounded stderr. An unavailable or failed isolated runtime never falls back onto the host.
+
+A host fixture fallback is allowed only for trusted local unit controls when neither Docker
+nor a visible daemon socket exists, matching the development environment. This is not an
+execution option in actual qualification or for model candidates. Six regression tests cover
+selection, refusal without isolation, resource/mount flags, exact owned cleanup and the
+unchanged worker's visible-socket rejection. All tests remain required. Local actual Docker
+execution is unavailable; Fedora container execution and CODER-97 qualification remain pending.
+The operator block checks coder-97-once is absent before starting; it never removes a marker.
