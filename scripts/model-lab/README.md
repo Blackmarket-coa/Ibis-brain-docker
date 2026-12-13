@@ -581,3 +581,21 @@ Local shell execution uses trusted Node/Bash; actual Docker is unavailable local
 noexec probe is real Fedora evidence; the corrected executable scratch profile and full Fedora
 preflight/component qualification remain pending. No downloads, inference, real Compose or
 production changes; both pauses and all historical attempt markers remain intact.
+
+## CODER-97 verified; bounded repository-script model trial prepared
+
+Fedora component receipt aa7b90d27360ef4b44ec15699873e9fd4a55964867e2987ee5429ac5e40ae3de
+qualified the exact cached Bash image/executable scratch profile with eight public/eight private
+controls and owned cleanup; no inference or real Compose ran. Both coding pauses remain set.
+
+[REPOSITORY_NATIVE_TRIAL.md](REPOSITORY_NATIVE_TRIAL.md) prepares CODER-98: bind that exact
+receipt and all sixteen raw reports, then controlled native one-edit/repair integration before
+one bounded existing Next trial against the original pinned scripts/update_all.sh. Same fixed
+model resources/sampler; eight requests, two complete submissions, one repair, current source
+and mandatory tests, host-derived completion and separate private acceptance. All source changes
+remain disposable review artifacts. No model final echo, downloads, real deployment or worker
+enablement. Original target/task/oracles and all historical qualification profiles stay intact.
+
+All 22 targeted native tests and all 386 local model-lab tests passed. Local actual Bash control
+execution is separate from controlled Docker/HTTP/model observations. New native integration
+and actual Next result remain pending on Fedora; a successful patch still needs human review.
