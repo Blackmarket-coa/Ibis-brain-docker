@@ -773,3 +773,21 @@ No model request, download, production change or worker enablement; both pauses 
 Local validation: all 21 new targeted checks passed (12.733 seconds), then all 177 scoped
 mobile checks passed (100.734 seconds). Real Node trusted fixtures were used; no actual
 model inference or uncontained execution of saved model source occurred. Fedora qualification pending.
+
+## CODER-107 verified; CODER-108 actual counted recovery prepared
+
+CODER-107 receipt `194280eb031f412253b95d2306174863fd91248ffa504dec5b4d0de53dead64b`
+passed offline with no inference: five compiler/public/observation runs, ten modules/twenty
+observation calls and one independent fixture check. Cleanup/guards passed. All 177 Fedora
+preflight tests passed in 1125.789 seconds. This qualifies controls, not model recovery.
+
+[MOBILE_NOOP_MODEL_CONTINUATION.md](MOBILE_NOOP_MODEL_CONTINUATION.md) prepares one actual
+bounded episode from the exact rejected checkpoint, bound to those controlled artifacts.
+Eight requests/calls, two total submission attempts including no-ops; no hidden retries.
+Separate attempted/accepted/rejected counts and first-attempt/first-accepted-candidate scores.
+Old grades, workers, gates, resources, sampler/deadlines and both pauses remain unchanged.
+Actual model inference is pending; no downloads, paid APIs or production promotion.
+
+Local validation: all 19 new integration checks passed in 14.168 seconds; all 196 scoped
+mobile checks passed in 101.215 seconds using real Node trusted fixtures and mocked HTTP
+model responses. Actual Fedora model inference remains pending.
