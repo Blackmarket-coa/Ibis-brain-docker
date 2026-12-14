@@ -791,3 +791,23 @@ Actual model inference is pending; no downloads, paid APIs or production promoti
 Local validation: all 19 new integration checks passed in 14.168 seconds; all 196 scoped
 mobile checks passed in 101.215 seconds using real Node trusted fixtures and mocked HTTP
 model responses. Actual Fedora model inference remains pending.
+
+## CODER-108 output cap diagnosed; CODER-109 exact replacement controls prepared
+
+CODER-108 receipt `bc2b98da5d779019870ad4027bda23a5d33d1147489a8de4e10bb8176cda2f4f`
+failed at turn 3: 3,072 output tokens, finish length, 2,268 prose characters and incomplete
+JSON tool arguments. No submission/no-op attempt was applied; cleanup/guards passed.
+All 196 Fedora preflight checks passed in 1340.221 seconds. The original failure remains.
+
+[MOBILE_EXACT_EDIT_CONTROLS.md](MOBILE_EXACT_EDIT_CONTROLS.md) prepares an exact replacement
+interface: current parent plus unique nonoverlapping old/new text for registered paths.
+The host applies only those literal edits atomically to the complete current bundle, then
+uses unchanged final-source/authority/tests and counted no-op rules. Missing, ambiguous,
+overlapping or stale edits fail closed; truncated JSON is never repaired or applied.
+Two trusted reference-derived native fixture flows qualify assembly offline, with no model
+requests, saved-source repair, downloads, production changes or worker enablement. Both
+pauses and historical grades/markers remain. Actual Fedora qualification is pending.
+
+Local validation: all 220 scoped mobile checks passed in 143.824 seconds, including 24
+new exact-edit/diagnosis checks. Real Node trusted fixtures were used; saved model source
+was not executed on the host. Actual Fedora qualification remains pending.
