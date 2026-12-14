@@ -736,3 +736,21 @@ Actual Fedora causal audit pending; original failed trials remain unchanged.
 
 All 133 scoped mobile tests passed in 81.883 seconds, including 14 new causal-audit checks.
 Local controls are trusted stand-ins; exact model-source execution is deferred to server containers.
+
+## CODER-105 verified; live observation-assisted continuation prepared
+
+Exact causal receipt 11c62424a2a1004db17b441b85594756e980be62242d0e4d20a2096e32af5d4b
+passed six compiles/twelve modules/six public replays/three observation processes/twelve calls,
+zero independent/model work, cleanup and all guards. Import exit masks helper results; unknown
+flags are separately accepted. Human derivatives are diagnostic only; original attempts rejected.
+
+[MOBILE_OBSERVED_CONTINUATION.md](MOBILE_OBSERVED_CONTINUATION.md) prepares CODER-106:
+add source-bound live import/value/flag observations to native feedback and supplement the
+unchanged public gate. Bounded wrong-type markers avoid treating ordinary bad returns as
+protocol failure. Controlled native fixtures run before inference, then actual local Next starts
+from the exact rejected model source, never a human derivative. Eight requests/two full bundles/
+one repair; same sampler/resources/context/deadlines. Original scores, both pauses and markers
+remain. No downloads, paid APIs or live changes. Actual Fedora model outcome pending.
+
+Local validation: all 156 scoped mobile checks passed, including 23 new observation/continuation
+checks; actual Fedora model inference remains pending.
