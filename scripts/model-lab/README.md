@@ -718,3 +718,21 @@ no downloads, paid APIs, live changes, worker connection or promotion. Actual Fe
 
 All 17 new checks and all 119 scoped mobile tests passed (63.913 seconds for the suite).
 Model responses in unit tests are mocked; actual Fedora continuation outcome remains pending.
+
+## CODER-104 rejected; exact entry-guard/flag causal audit prepared
+
+Exact continuation receipt 5b77e9a56396958094bf2410417fb6c630eee5672d4e78a5966ed85265f3adfc
+recorded six native responses/two submissions/one repair. Both submissions compiled; first
+failed CLI/wiring, final failed five public groups. No private candidate tests; cleanup and
+all guards passed. All 119 Fedora preflight tests passed in 573.940 seconds. Preserve failure.
+
+[MOBILE_ENTRY_CAUSAL_AUDIT.md](MOBILE_ENTRY_CAUSAL_AUDIT.md) prepares CODER-105: replay exact
+sources and compare disclosed human guard-only/flag-only/combined diagnostic derivatives.
+Fixed import/value/unknown-flag observations test whether import-time CLI exit masks helper
+checks and unknown flags remain accepted. Six compiles/twelve modules, six public replays,
+three observation processes/twelve fixed calls; no private/model work. Derivatives are not
+model repairs or accepted candidates. Both pauses; no downloads, paid APIs or live changes.
+Actual Fedora causal audit pending; original failed trials remain unchanged.
+
+All 133 scoped mobile tests passed in 81.883 seconds, including 14 new causal-audit checks.
+Local controls are trusted stand-ins; exact model-source execution is deferred to server containers.
