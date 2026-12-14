@@ -700,3 +700,21 @@ All 23 new checks passed; a diagnostic rerun of all 102 scoped mobile checks pas
 An earlier unchanged simulated-repair test failed once and passed in isolation. One existing
 100 ms VM timeout was observed in the rerun; its relation to the earlier failure is unconfirmed.
 No oracle or time limits changed. Fedora preflight remains required before offline execution.
+
+## CODER-103 verified; actual compiler-assisted continuation prepared
+
+Exact integration receipt e60c347c0f259ea9a3ddea2f09c03988e54cb93d29bfb8a9b9c5ba87808c71d2
+passed eight controlled turns/ten calls/three submissions, five compiles/ten modules,
+three public/two independent fixture checks, cleanup and no errors. Zero model requests;
+all 102 Fedora mobile preflight tests passed in 492.302 seconds. Original candidates rejected.
+
+[MOBILE_COMPILER_CONTINUATION.md](MOBILE_COMPILER_CONTINUATION.md) prepares CODER-104:
+bind exact integration/native histories/packets/raw diagnostics/host reports, then run existing
+local Next from the exact rejected second bundle with compiler-aware feedback. At most eight
+requests/two complete bundles/one repair; same sampler/resources/context and host acceptance.
+Record this as assisted continuation, never a fresh or retroactively successful original trial.
+Controls run before inference; actual work is counted separately. Both pauses remain required;
+no downloads, paid APIs, live changes, worker connection or promotion. Actual Fedora outcome pending.
+
+All 17 new checks and all 119 scoped mobile tests passed (63.913 seconds for the suite).
+Model responses in unit tests are mocked; actual Fedora continuation outcome remains pending.
