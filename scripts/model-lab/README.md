@@ -754,3 +754,22 @@ remain. No downloads, paid APIs or live changes. Actual Fedora model outcome pen
 
 Local validation: all 156 scoped mobile checks passed, including 23 new observation/continuation
 checks; actual Fedora model inference remains pending.
+
+## CODER-106 unchanged submission diagnosed; CODER-107 offline recovery controls
+
+CODER-106 receipt `35f97edd09c5e9a856e46a3f2d24cc6d8f95ee705e14001326d17982af14a7a8`
+failed validation after three native responses: both proposed files were byte-identical to
+rejected input, despite valid parent/paths/size and complete output. No candidate was applied,
+no repair or independent acceptance ran; cleanup/guards passed. Original failure remains.
+
+[MOBILE_NOOP_RECOVERY.md](MOBILE_NOOP_RECOVERY.md) describes separate bounded no-op feedback:
+every accepted or unchanged submission spends one of two total attempts. Exact duplicates
+return source-bound unchanged_source feedback without applying files or rerunning tests;
+one remaining attempt may change them. Two duplicates, or failed change then duplicate,
+block without an extra attempt. Strict authority/shape/size gates and old profiles stay intact.
+CODER-107 binds the failed receipt and qualifies three trusted native fixture episodes offline.
+No model request, download, production change or worker enablement; both pauses remain.
+
+Local validation: all 21 new targeted checks passed (12.733 seconds), then all 177 scoped
+mobile checks passed (100.734 seconds). Real Node trusted fixtures were used; no actual
+model inference or uncontained execution of saved model source occurred. Fedora qualification pending.
