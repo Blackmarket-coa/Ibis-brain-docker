@@ -811,3 +811,22 @@ pauses and historical grades/markers remain. Actual Fedora qualification is pend
 Local validation: all 220 scoped mobile checks passed in 143.824 seconds, including 24
 new exact-edit/diagnosis checks. Real Node trusted fixtures were used; saved model source
 was not executed on the host. Actual Fedora qualification remains pending.
+
+## CODER-109 exact-edit controls verified; CODER-110 actual continuation prepared
+
+CODER-109 receipt `1d1e338fdd05070fb49605bc380d7ee0e623c286dd8ca5da9ab2eab730ed810a`
+passed offline: five compiler/public/observation runs, ten modules/twenty observation calls,
+two independent fixture checks, zero model requests, cleanup/guards passed. This qualifies
+trusted assembly/integration only.
+
+[MOBILE_EXACT_EDIT_MODEL_CONTINUATION.md](MOBILE_EXACT_EDIT_MODEL_CONTINUATION.md) prepares
+actual local Next use of the exact-edit adapter, bound to raw controls/lineage and starting
+from the original rejected checkpoint, never the control fixture. Eight requests/calls and
+two total submission attempts including no-ops. Same strict budgets, cached runtime,
+compiler/public/supplemental/private acceptance, cleanup and final guards. Historical failures,
+old source blobs/README history, both pauses and markers remain. Actual inference pending;
+no downloads, paid APIs, production changes or broad/reviewer promotion.
+
+Local validation: all 242 scoped mobile checks passed in 247.850 seconds, including 22 new
+actual-transport/binding checks. Real Node trusted fixtures and mocked HTTP responses were
+used; actual Fedora model inference remains pending. Saved model source was not executed on the host.
