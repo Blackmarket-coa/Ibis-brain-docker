@@ -830,3 +830,22 @@ no downloads, paid APIs, production changes or broad/reviewer promotion.
 Local validation: all 242 scoped mobile checks passed in 247.850 seconds, including 22 new
 actual-transport/binding checks. Real Node trusted fixtures and mocked HTTP responses were
 used; actual Fedora model inference remains pending. Saved model source was not executed on the host.
+
+## CODER-110 failed edit diagnosed; CODER-111 read-only source prediction prepared
+
+CODER-110 receipt `d4ac17a0efc08021c9153382209aca01f3662bbbde54db4effb4d9552a0b323a`
+records a cosmetic import-only edit, unchanged failed groups and an invalid missing-match
+repair. Output stayed within limits; no useful code correction or accepted repair was shown.
+Cleanup/guards passed; all 242 Fedora preflight checks passed in 1714.240 seconds.
+
+[MOBILE_SOURCE_DIAGNOSIS.md](MOBILE_SOURCE_DIAGNOSIS.md) prepares a directed read-only test:
+one fresh-context source-cited behavior report per saved/control variant, at most two model
+requests. Numeric import/unknown-flag CLI predictions are compared with independently run
+isolated observations; exact current-line citations are mandatory. No edit/test/shell tool,
+repair or retry is available. A human control derivative is explicit and is not a generated
+repair. No open-ended review/prose truth or broad model qualification is claimed. Actual
+Fedora diagnosis pending; prior grades/markers and both pauses remain.
+
+Local validation: the 265-check mobile regression run passed (303.694 seconds); after final
+host-error classification, all 24 diagnosis checks passed (19.715 seconds). Current scoped
+collection: 266 checks. Actual Fedora model predictions remain pending.
