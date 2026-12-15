@@ -864,3 +864,7 @@ and combined startup/oracle/mocked-report coverage. Original qualifier/marker ar
 All 40 targeted diagnosis/startup checks passed (12.415 seconds); use that targeted preflight
 for this correction. Same read-only questions, two requests maximum, strict grounding and
 resources; no edits/retries/downloads/paid APIs. Both pauses remain; actual inference pending.
+
+## CODER-113 — cached baseline source predictions
+
+[Cached 30B comparison](MOBILE_SOURCE_BASELINE.md) prepares two actual read-only reports using the unchanged CODER-112 source cases, protocol, sampling and runtime budget. It binds the exact failed Next receipt and verifies the cached baseline SHA-256 before loading. It creates a new once marker, preserves all prior outcomes, and grants no source-edit, worker or promotion authority. Actual Fedora/model results remain pending until the owner runs the pinned trial.
