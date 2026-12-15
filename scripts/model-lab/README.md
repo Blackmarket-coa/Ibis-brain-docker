@@ -849,3 +849,18 @@ Fedora diagnosis pending; prior grades/markers and both pauses remain.
 Local validation: the 265-check mobile regression run passed (303.694 seconds); after final
 host-error classification, all 24 diagnosis checks passed (19.715 seconds). Current scoped
 collection: 266 checks. Actual Fedora model predictions remain pending.
+
+## CODER-111 host startup failure; CODER-112 corrected read-only trial prepared
+
+Exact receipt `adf375026b8a8bc2868e6ba67c609643caa9725131ae570b077a68c822516c9f`
+confirms NameError before engine initialization, zero model requests/responses, completed
+source/oracle controls and clean cleanup/guards. The copied readiness function lacked Trace
+and time imports; startup-mocked tests missed that path. Zero prediction scores are placeholders,
+not model failures. All 266 Fedora preflight checks passed in 1820.158 seconds.
+
+[MOBILE_SOURCE_DIAGNOSIS_STARTUP.md](MOBILE_SOURCE_DIAGNOSIS_STARTUP.md) records the separate
+CODER-112 wrapper, exact zero-inference receipt binding, direct real-startup unit coverage
+and combined startup/oracle/mocked-report coverage. Original qualifier/marker are unchanged.
+All 40 targeted diagnosis/startup checks passed (12.415 seconds); use that targeted preflight
+for this correction. Same read-only questions, two requests maximum, strict grounding and
+resources; no edits/retries/downloads/paid APIs. Both pauses remain; actual inference pending.
