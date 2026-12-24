@@ -16,12 +16,24 @@ def advance(owner, request, runner):
     starting work. runner.poll(request, wave) returns None while pending or a
     complete independently authenticated settlement. Both operations must bind
     the owner identity and wave leases, and must use the shared host worker lock.
+    runner.cancel(request, wave) stops only an exactly bound owned service.
+    Pause prevents dispatch/settlement; already-running bounded work may finish.
     The caller supplies a trusted implementation, not untrusted task data.
     """
-    runner.guard()
     view = owner.view(request)
     if view['owner_status'] != 'queued':
+        if view['owner_status'] == 'cancelled':
+            wave = owner.active_wave(request)
+            if wave is not None:
+                runner.cancel(request, copy.deepcopy(wave))
         return {'state': view['owner_status']}
+    try:
+        runner.guard()
+    except Exception:
+        wave = owner.active_wave(request)
+        if wave is not None:
+            runner.cancel(request, copy.deepcopy(wave))
+        raise
     tasks = view['tasks']
     if all(t['state'] == 'verified' for t in tasks.values()):
         owner.reconcile_review(request)

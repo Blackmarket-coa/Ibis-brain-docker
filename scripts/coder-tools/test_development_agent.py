@@ -23,6 +23,7 @@ class Runner:
         self.results = {}
         self.paused = False
         self.fail_launch = False
+        self.cancellations = []
 
     def guard(self):
         if self.paused:
@@ -32,6 +33,9 @@ class Runner:
         self.launches.append((request, wave['id']))
         if self.fail_launch:
             raise RuntimeError('uncertain launch')
+
+    def cancel(self, request, wave):
+        self.cancellations.append((request, wave['id']))
 
     def poll(self, request, wave):
         return self.results.get((request, wave['id']))
@@ -124,6 +128,7 @@ class DevelopmentAgentTests(unittest.TestCase):
         self.control('resume', 'resume-second')
         self.control('cancel', 'cancel-second')
         self.assertEqual(self.tick()['state'], 'cancelled')
+        self.assertEqual(self.runner.cancellations, [(self.request, w['id'])])
         with self.assertRaises(ValueError):
             self.owner().settle(self.request, w['id'], self.result(w, {'A','B'}))
 
