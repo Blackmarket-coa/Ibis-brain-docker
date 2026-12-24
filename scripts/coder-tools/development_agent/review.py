@@ -9,7 +9,7 @@ import sqlite3
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from .contracts import development_status, publication_index, receipt_matches
+from .contracts import development_status, publication_index, receipt_matches, valid_source_path
 from .owner import OwnerDevelopment
 from .scheduler import digest, encode
 
@@ -140,8 +140,7 @@ class DevelopmentReviewReader:
 
 
 def valid_path(path):
-    return (type(path) is str and 1 <= len(path) <= 240 and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
-            and all(part not in ("", ".", "..") for part in path.split("/")))
+    return valid_source_path(path)
 
 
 def sha256(value):

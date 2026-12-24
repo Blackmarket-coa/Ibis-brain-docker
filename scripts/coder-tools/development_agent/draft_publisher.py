@@ -6,6 +6,8 @@ import json
 import re
 from urllib.parse import quote, urlencode
 
+from .contracts import valid_source_path
+
 REPO = "Blackmarket-coa/free-black-market"
 BASE = "main"
 MAX_FILE = 2**20
@@ -39,8 +41,7 @@ def canonical(value):
 
 
 def source_path(path):
-    return (type(path) is str and len(path) <= 240 and path.startswith(PREFIXES)
-            and re.fullmatch(r"[A-Za-z0-9_./-]+", path)
+    return (valid_source_path(path) and path.startswith(PREFIXES)
             and all(x and not x.startswith(".") for x in path.split("/"))
             and path.endswith((".ts", ".tsx", ".js", ".jsx", ".css")))
 
