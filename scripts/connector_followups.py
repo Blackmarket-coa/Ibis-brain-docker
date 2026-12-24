@@ -123,3 +123,14 @@ def control_owner_followup(body: OwnerControlInput):
         raise HTTPException(502, "Control response differs from the selected task")
     result["current"] = read_owner_task_by_request(body.request_name)
     return result
+
+
+# Optional owner-authenticated read-only projection. No new execution or release
+# authority is exposed. Disabled in the existing installation by default.
+import os as _development_os
+
+if _development_os.environ.get("IBIS_DEVELOPMENT_REVIEW_ENABLED") == "1":
+    from development_agent.review_http import attach_connector
+    attach_connector(app,
+                     lambda: followup_opener(FollowupProxy({}), _FollowupNoRedirect()),
+                     lambda: FollowupPath("/service/followup-writer.key"))
