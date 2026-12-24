@@ -54,6 +54,14 @@ def settle_wave(tasks, wave, receipts, verified, failed):
             result["retry"].append(name)
     return result
 
+def valid_source_path(path):
+    # Next.js route groups and dynamic segments are literal file names, not
+    # glob or shell patterns. All consumers must address paths exactly.
+    return (type(path) is str and 1 <= len(path) <= 240
+            and all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/.[]()" for c in path)
+            and all(part not in ("", ".", "..") for part in path.split("/")))
+
+
 def validate_graph(tasks):
     if type(tasks) is not list or not 1 <= len(tasks) <= 32:
         return False
@@ -75,9 +83,7 @@ def validate_graph(tasks):
         if type(paths) is not list or not 1 <= len(paths) <= 8 or not all(type(p) is str for p in paths) or len(set(paths)) != len(paths):
             return False
         for p in paths:
-            if not 1 <= len(p) <= 240 or not all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/." for c in p):
-                return False
-            if any(x in ("", ".", "..") for x in p.split("/")):
+            if not valid_source_path(p):
                 return False
     for t in tasks:
         if not set(t["requires"]).issubset(ids):
@@ -176,9 +182,7 @@ def publication_index(entries):
             raise ValueError("task")
         if type(path) is not str or not path or path in result:
             raise ValueError("path")
-        if any(part in ("", ".", "..") for part in path.split("/")):
-            raise ValueError("path")
-        if any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-" for ch in path):
+        if not valid_source_path(path):
             raise ValueError("path")
         if type(value) is not str or len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
             raise ValueError("sha256")
