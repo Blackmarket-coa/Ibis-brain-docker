@@ -160,6 +160,12 @@ class OwnerDevelopment:
             row, plan, scheduler, _ = self._open(db, request, {"queued", "paused", "cancelled", "awaiting_review"})
             return self._view(row, plan, scheduler)
 
+    def active_wave(self, request):
+        """Read the exact claimed wave for trusted pause/cancellation handling."""
+        with self._transaction() as db:
+            _, _, scheduler, _ = self._open(db, request, {"queued", "paused", "cancelled", "awaiting_review"})
+            return scheduler.snapshot()["active"]
+
     def reconcile_review(self, request):
         """Idempotently hand off verified artifacts to owner review, not deployment.
         A crash after scheduler commit leaves a queued task; retry reconciliation.
