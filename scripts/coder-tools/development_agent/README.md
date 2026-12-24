@@ -16,7 +16,7 @@ service. The existing `fbm_mobile_version` execution profile is unaffected.
   only under the existing shared host worker lease and aggregate resource guards.
 - `supervisor.advance(owner, request, runner)` is a single nonblocking step.
   Call only from a trusted host controller. `runner` must implement `guard`,
-  `launch` and `poll` and must not be supplied by the model or API. A live
+  `launch`, `poll` and `cancel` and must not be supplied by the model or API. A live
   adapter must durably bind service identity/request/lease, launch within the
   shared worker lock, poll existing job receipts, and authenticate independent
   tests/review/integration before returning bytes and grades. Launch occurs under
@@ -24,7 +24,8 @@ service. The existing `fbm_mobile_version` execution profile is unaffected.
   owner DB. No relaunch on uncertain outcomes. If claim exists but a service or
   receipt cannot be located, block for operator recovery rather than generating
   again. Pauses/cancellation block new launches and settlement; stopping an
-  in-flight service remains the adapter's responsibility.
+  in-flight service on cancellation is the adapter's responsibility. Pause
+  allows an already bounded wave to finish but blocks settlement until resumed.
 - Verified artifacts and receipts commit atomically in the private scheduler DB.
   Only the failed task gets a second attempt; failed prerequisites block their
   dependents. All pieces must pass before creating one `awaiting_review` record.
@@ -49,7 +50,46 @@ the trusted grader must verify actual review receipts before settlement. The
 single-step driver is new. These tests do not qualify a live supervisor, Qwen4
 runtime, production scheduler, auth endpoint, repository publication, or release.
 
-Next integration: supply the sealed Fedora worker adapter with durable launch
-identity, lease/pressure and pause handling; then connect the read-only owner
-status/artifact interface and trusted draft-only GitHub publisher. Keep existing
-production pauses until approval and runtime gates pass.
+## Fedora staged runner
+
+`fedora.FedoraWaveRunner` is an opt-in systemd adapter for the actual sealed
+07D wave interface, not a second inference implementation. It requires:
+
+- A dedicated private `model-lab-development-*` directory under the existing
+  benchmark base. Copy only the three exact sealed runtime Python files from
+  the successful lab archive into its `bin/` directory. Supply independently
+  trusted SHA256 pins for those files, the pinned engine, and all three Qwen4
+  Q8_0 shards; full verification runs at startup rather than every wave.
+- The existing paused legacy workers, SELinux enforcing, unchanged trusted
+  running-container inventory, existing shared worker lock, non-root operator,
+  and the current explicit systemd authorization. The two socket-local
+  eight-core allocation, 192 GiB aggregate memory cap, no swap, 4096-token
+  bound and 1500-second service limit remain unchanged. No privilege changes,
+  sudo policy changes or service installation are made here.
+- Trusted host prompt preparation and isolated independent grading callbacks.
+  Only frozen prompts enter the inference service; the controller hides
+  previous jobs and reference material. The grader receives bound raw
+  response bytes, runs under the same shared worker lease, and must return
+  complete scheduler records. It must not reacquire the lease or execute
+  candidates on the host. A task-specific grader is still needed; this module
+  is not a general-purpose verifier for arbitrary repositories.
+
+A durable intent precedes systemd delivery. The next controller checks the
+exact unit properties, command, invocation, manifest, prompt, request and
+response bytes, then seals successful service closure before stopping the
+owned unit. Missing delivery, invalid evidence, failed service or exhausted
+privilege is an operator blocker, never an inferred failure or an automatic
+duplicate launch. A controller restart may repeat independent grade work but
+cannot repeat the model generation; settlement remains idempotent. If the
+global guard fails, stop the exactly owned wave where identity is provable;
+do not consume a success receipt. Cancellation likewise stops only that
+wave. An uncertain or cancelled wave requires explicit recovery, not an
+unbounded retry. Existing legacy pauses stay in place.
+
+Six adapter regressions exercise the real Python orchestration with fake
+systemd and synthetic receipts, including reconnect, duplicate delivery,
+unit/invocation tamper, response tamper, incomplete generation and guard
+cancellation. These are not actual Fedora systemd/SELinux validation. The
+host-specific runtime configuration, privileges, full grading callbacks and
+end-to-end owner intake still require private live qualification. No merge,
+deployment, production integration or additional model benchmark is implied.
