@@ -14,8 +14,9 @@ KEY = Path("/writer/writer.key")
 
 
 def authenticate(authorization: str = Header(default="")):
-    expected = "Bearer " + KEY.read_text().strip()
-    if not hmac.compare_digest(authorization.encode(), expected.encode()):
+    key = KEY.read_text().strip()
+    expected = "Bearer " + key
+    if not key or not hmac.compare_digest(authorization.encode(), expected.encode()):
         raise HTTPException(401, "Unauthorized")
 
 
@@ -70,3 +71,16 @@ def control_owner_followup(body: ControlInput):
         raise HTTPException(409, "Ledger conflict; review required") from error
     except (OSError, sqlite3.OperationalError) as error:
         raise HTTPException(503, "Owner ledger temporarily unavailable") from error
+
+
+# Explicit staging opt-in only. The package and private scheduler directory must
+# be mounted by an authorized operator; the existing installer does not do this.
+import os as _development_os
+
+_development_read_dir = _development_os.environ.get("IBIS_DEVELOPMENT_READ_DIR")
+if _development_read_dir:
+    if not Path(_development_read_dir).is_absolute():
+        raise ValueError("Development review directory must be absolute")
+    from development_agent.review import DevelopmentReviewReader
+    from development_agent.review_http import attach_writer
+    attach_writer(app, lambda: DevelopmentReviewReader(DATABASE, POLICY, _development_read_dir))
