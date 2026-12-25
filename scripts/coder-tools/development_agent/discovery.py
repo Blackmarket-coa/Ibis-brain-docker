@@ -23,6 +23,7 @@ ORG = "Blackmarket-coa"
 MAX_REPLY = 4 * 2**20
 MAX_DOCUMENT = 256 * 1024
 MAX_LOG = 256 * 1024
+MAX_TRIAGE = 500
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}")
 REQUEST = re.compile(r"[a-z0-9][a-z0-9._-]{0,159}")
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -117,21 +118,47 @@ def issues(api, repo):
                       "normal", {"number": n})
 
 
-def failed_ci(api, repo):
-    response = api.get(repo, "/actions/runs?branch=main&status=failure&per_page=30")
+def current_main(api, repo):
+    ref = api.get(repo, "/git/ref/heads/main")
+    require(ref.get("ref") == "refs/heads/main", "main ref identity")
+    obj = ref["object"]
+    head = obj["sha"]
+    require(obj.get("type") == "commit" and type(head) is str and SHA.fullmatch(head),
+            "main commit identity")
+    return head
+
+
+def failed_ci(api, repo, heads=None):
+    # Inspect newest run per workflow on the exact current main commit.
+    # A historical failure or an earlier failed run superseded by success
+    # must not monopolize a queue for unrelated current development.
+    head = current_main(api, repo)
+    response = api.get(repo, "/actions/runs?branch=main&head_sha=" + head + "&per_page=100")
     rows = response["workflow_runs"]
-    require(type(rows) is list and len(rows) <= 30, "workflow page schema")
+    require(type(rows) is list and type(response.get("total_count")) is int
+            and 0 <= response["total_count"] == len(rows) <= 100, "complete current CI page required")
+    latest = {}
     for row in rows:
-        require(type(row) is dict, "workflow row")
-        if (row.get("head_branch"), row.get("status"), row.get("conclusion")) != (
-                "main", "completed", "failure"):
-            continue
-        workflow, run, head = row.get("workflow_id"), row.get("id"), row.get("head_sha")
-        require(positive(workflow) and positive(run) and type(head) is str and SHA.fullmatch(head),
+        require(type(row) is dict and row.get("head_branch") == "main"
+                and row.get("head_sha") == head, "current CI row identity")
+        workflow, run, created = row.get("workflow_id"), row.get("id"), row.get("created_at")
+        require(positive(workflow) and positive(run) and type(created) is str
+                and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", created),
                 "workflow identity")
+        key = (created, run)
+        if workflow not in latest or key > latest[workflow][0]:
+            latest[workflow] = (key, row)
+        elif key == latest[workflow][0]:
+            require(row == latest[workflow][1], "conflicting workflow identity")
+    require(current_main(api, repo) == head, "main moved during CI scan")
+    if heads is not None:
+        heads[repo] = head
+    for workflow, (_, row) in sorted(latest.items()):
+        if (row.get("status"), row.get("conclusion")) != ("completed", "failure"):
+            continue
         yield finding(repo, "ci", [workflow, head],
                       f"Investigate failed main CI workflow {workflow} at {repo} commit {head}.",
-                      "high", {"run": run, "workflow": workflow, "head": head})
+                      "high", {"run": row["id"], "workflow": workflow, "head": head})
 
 
 def documents(api, repo):
@@ -144,6 +171,8 @@ def documents(api, repo):
                 or not valid_path(p) or not p.lower().endswith(".md")):
             continue
         name = p.rsplit("/", 1)[-1].lower()
+        if "blackmask" in re.sub(r"[^a-z0-9]", "", p.lower()):
+            continue  # owner-only encrypted surfaces
         if not re.search(r"(plan|roadmap|backlog|todo|checklist)", name):
             continue
         if "/" in p and not p.lower().startswith(("docs/", "documentation/", "plans/")):
@@ -208,9 +237,9 @@ def service_errors(repo, source, read_logs=capture_logs):
     for kind, names in (("container", source["containers"]), ("service", source["units"])):
         for name in names:
             if kind == "container":
-                command = ["docker", "logs", "--since", "15m", "--tail", "200", name]
+                command = ["docker", "logs", "--since", "45m", "--tail", "200", name]
             else:
-                command = ["journalctl", "--unit", name, "--since", "15 minutes ago",
+                command = ["journalctl", "--unit", name, "--since", "45 minutes ago",
                            "--lines", "200", "--output", "cat", "--no-pager"]
             try:
                 raw = read_logs(command)
@@ -229,14 +258,14 @@ def service_errors(repo, source, read_logs=capture_logs):
                               "high", {"type": kind, "name": name, "category": label, "observations": count})
 
 
-def scan(config, api, read_logs=capture_logs):
+def scan(config, api, read_logs=capture_logs, *, heads=None):
     config = parse_config(config)
     output, unavailable = {}, []
     for source in config["sources"]:
         repo = source["repository"]
         for label, fn in (
             ("issues", lambda: issues(api, repo)),
-            ("ci", lambda: failed_ci(api, repo)),
+            ("ci", lambda: failed_ci(api, repo, heads)),
             ("plans", lambda: documents(api, repo)),
             ("server", lambda: service_errors(repo, source, read_logs))
         ):
@@ -272,12 +301,50 @@ def discover_parent(database, policy_path, source):
         return row
 
 
+def triage_existing(database, bindings, rows, heads):
+    """Report current-evidence eligibility; never approve, close or execute tasks."""
+    observed = {row["request"]: row for row in rows}
+    result = []
+    by_parent = {p["id"]: repo for repo, (_, p) in bindings.items()}
+    with sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True, timeout=10) as db:
+        db.execute("PRAGMA query_only=ON")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_followups'").fetchone():
+            return result, False
+        slots = ",".join("?" for _ in by_parent)
+        pending = db.execute(
+            "SELECT t.request,t.status,t.instruction,f.parent_id FROM tasks t "
+            "JOIN owner_followups f ON f.task_id=t.id WHERE t.status='paused' "
+            "AND t.request LIKE 'ibis-discovery-%' AND f.parent_id IN (" + slots + ") "
+            "ORDER BY t.request LIMIT ?", (*by_parent, MAX_TRIAGE + 1)).fetchall()
+        for task, status, instruction, parent in pending[:MAX_TRIAGE]:
+            repo = by_parent.get(parent)
+            if repo is None or type(task) is not str or not re.fullmatch(r"ibis-discovery-[a-f0-9]{64}", task):
+                continue
+            decision = "not_seen_in_bounded_scan"
+            if task in observed and observed[task]["repository"] == repo:
+                decision = "needs_independent_verification"
+            elif type(instruction) is str:
+                m = re.fullmatch(r"Investigate failed main CI workflow ([0-9]+) at "
+                                 + re.escape(repo) + r" commit ([a-f0-9]{40})\.", instruction)
+                if m and len(m.group(1)) <= 19 and repo in heads:
+                    workflow, head = int(m.group(1)), m.group(2)
+                    if positive(workflow) and task == finding(repo, "ci", [workflow, head],
+                                                              "", "high", {})["request"]:
+                        decision = ("historical_ci_head" if head != heads[repo]
+                                    else "current_ci_failure_not_observed")
+            result.append({"request": task, "repository": repo, "state": status,
+                           "decision": decision, "execution_authorized": False})
+    return result, len(pending) > MAX_TRIAGE
+
+
 def intake(config, api, database, policy_path, create_followup, *, write=False, permitted=None, read_logs=capture_logs):
     """Only create paused ordinary owner followups through existing validation."""
     config = parse_config(config)
     require(not write or callable(permitted) and permitted(), "explicit intake permission required")
     bindings = {s["repository"]: (s, discover_parent(database, policy_path, s)) for s in config["sources"]}
-    rows, unavailable = scan(config, api, read_logs)
+    heads = {}
+    rows, unavailable = scan(config, api, read_logs, heads=heads)
+    triage, triage_truncated = triage_existing(database, bindings, rows, heads)
     created, existing = [], []
     with sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True, timeout=10) as db:
         db.execute("PRAGMA query_only=ON")
@@ -302,5 +369,7 @@ def intake(config, api, database, policy_path, create_followup, *, write=False, 
         else:
             existing.append(request)
     return {"findings": rows, "unavailable_sources": unavailable, "created": created,
-            "existing": existing, "preview_only": not write,
+            "existing": existing, "triage": triage, "triage_truncated": triage_truncated,
+            "current_ci_heads": heads,
+            "preview_only": not write,
             "inference_requests": 0, "deployment_authorized": False}

@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 import base64
 import tempfile
 from pathlib import Path
@@ -12,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from followups import create_followup
 sys.path.pop(0)
-from development_agent.discovery import intake, scan, parse_config, discover_parent
+from development_agent.discovery import intake, scan, parse_config, discover_parent, finding, failed_ci
 from development_agent.scheduler import digest, encode
 
 REPO = "Blackmarket-coa/free-black-market"
@@ -27,6 +28,10 @@ class FixtureAPI:
         self.calls = []
         self.bad_issue = False
         self.failed_docs = False
+        self.head = HEAD
+        self.changed_head = False
+        self.ci_override = None
+        self.ci_count = None
 
     def get(self, repo, endpoint):
         self.calls.append((repo, endpoint))
@@ -35,14 +40,24 @@ class FixtureAPI:
                     {"number": 18, "state": "open", "pull_request": {}},
                     {"number": 19, "state": "closed"},
                     *([{"number": "oops", "state": "open"}] if self.bad_issue else [])]
+        if endpoint == "/git/ref/heads/main":
+            head = self.head
+            if self.changed_head:
+                self.head = "b" * 40
+            return {"ref":"refs/heads/main","object":{"type":"commit","sha":head}}
         if endpoint.startswith("/actions/runs?"):
+            assert endpoint == "/actions/runs?branch=main&head_sha=" + (
+                HEAD if self.changed_head else self.head) + "&per_page=100"
             row = {"head_branch":"main","status":"completed","conclusion":"failure",
-                   "head_sha":HEAD,"workflow_id":3,"id":4}
-            return {"workflow_runs":[row, {**row,"id":5}, {**row,"head_branch":"dev"}]}
+                   "head_sha":HEAD if self.changed_head else self.head,"workflow_id":3,
+                   "id":4,"created_at":"2026-12-24T00:00:00Z"}
+            rows = self.ci_override if self.ci_override is not None else [row, {**row,"id":5}]
+            return {"workflow_runs":rows,"total_count":len(rows) if self.ci_count is None else self.ci_count}
         if endpoint == "/git/trees/main?recursive=1":
             return {"truncated":self.failed_docs,"tree":[
                 {"type":"blob","mode":"100644","path":"docs/ROADMAP.md","sha":BLOB,"size":len(DOC)},
-                {"type":"blob","mode":"100644","path":"private/secret-plan.md","sha":BLOB,"size":len(DOC)}
+                {"type":"blob","mode":"100644","path":"private/secret-plan.md","sha":BLOB,"size":len(DOC)},
+                {"type":"blob","mode":"100644","path":"docs/BLACK_MASK_LAUNCH_PLAN.md","sha":BLOB,"size":len(DOC)}
             ]}
         if endpoint == "/git/blobs/" + BLOB:
             return {"sha":BLOB,"encoding":"base64","content":base64.b64encode(DOC).decode()}
@@ -68,7 +83,7 @@ class DevelopmentDiscoveryTests(unittest.TestCase):
         self.api = FixtureAPI()
 
     def log(self, command):
-        self.assertEqual(command, ["docker","logs","--since","15m","--tail","200","fbm-backend"])
+        self.assertEqual(command, ["docker","logs","--since","45m","--tail","200","fbm-backend"])
         return ("level=error " + SECRET + "\nlevel=error retry\n").encode()
 
     def go(self, write=False, permitted=None):
@@ -143,6 +158,59 @@ class DevelopmentDiscoveryTests(unittest.TestCase):
         rows, missing=scan(self.config,self.api,self.log)
         self.assertEqual({r["kind"] for r in rows},{"ci","server"})
         self.assertEqual(set(missing),{REPO+":issues",REPO+":plans"})
+
+    def test_latest_current_workflow_supersedes_earlier_failure(self):
+        row = {"head_branch":"main","head_sha":HEAD,"workflow_id":3,"id":4,
+               "created_at":"2026-12-24T00:00:00Z","status":"completed","conclusion":"failure"}
+        self.api.ci_override = [{**row,"id":6,"conclusion":"success"}, row,
+                                {**row,"id":8,"workflow_id":9}]
+        result = list(failed_ci(self.api, REPO))
+        self.assertEqual([r["evidence"]["workflow"] for r in result], [9])
+        self.api.ci_override[0]["status"] = "in_progress"
+        self.api.ci_override[0]["conclusion"] = None
+        self.assertEqual([r["evidence"]["workflow"] for r in failed_ci(self.api, REPO)], [9])
+
+    def test_incomplete_or_moving_ci_is_unavailable(self):
+        self.api.ci_count = 3
+        result = self.go()
+        self.assertIn(REPO + ":ci", result["unavailable_sources"])
+        self.assertEqual(result["current_ci_heads"], {})
+        self.api.ci_count = None
+        self.api.changed_head = True
+        result = self.go()
+        self.assertIn(REPO + ":ci", result["unavailable_sources"])
+        self.assertEqual(result["current_ci_heads"], {})
+
+    def test_historical_paused_ci_reported_but_not_changed(self):
+        self.go(True,lambda:True)
+        old_rows = self.task_rows()
+        self.api.head = "b" * 40
+        result = self.go()
+        old_request = finding(REPO,"ci",[3,HEAD],"","high",{})["request"]
+        self.assertIn({"request":old_request,"repository":REPO,"state":"paused",
+                       "decision":"historical_ci_head","execution_authorized":False},result["triage"])
+        self.assertEqual(old_rows, self.task_rows())
+        self.assertEqual(result["current_ci_heads"],{REPO:"b"*40})
+        self.assertEqual(len(result["created"]),0)
+
+    def test_no_historical_classification_with_unavailable_ci(self):
+        self.go(True,lambda:True)
+        self.api.head = "b" * 40
+        self.api.ci_count = 3
+        result = self.go()
+        self.assertFalse(any(x["decision"] == "historical_ci_head" for x in result["triage"]))
+
+    def test_blackmask_plan_not_automatically_intaken(self):
+        rows = self.go(True,lambda:True)["findings"]
+        self.assertNotIn("BLACK_MASK",json.dumps(rows))
+        self.assertEqual(len([r for r in rows if r["kind"]=="plan"]),1)
+
+    def test_triage_is_bounded_and_reports_truncation(self):
+        self.go(True,lambda:True)
+        with patch("development_agent.discovery.MAX_TRIAGE",2):
+            result = self.go()
+        self.assertEqual(len(result["triage"]),2)
+        self.assertTrue(result["triage_truncated"])
 
     def test_unsafe_source_config_rejected(self):
         for field,value in (("repository","OtherOrg/other"),("containers",["--help"]),
