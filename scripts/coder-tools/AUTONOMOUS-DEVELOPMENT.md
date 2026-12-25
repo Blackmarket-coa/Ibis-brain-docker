@@ -1,10 +1,14 @@
-# Continuous autonomous development — first bounded execution scope
+# Continuous autonomous development — source-grounded planning and proactive auditing
 
 The owner authorizes the reviewed runner once, not an issue-specific solution
 catalog. Existing discovery keeps collecting issues, plan items, CI and service
 signals. This runner automatically selects currently open FBM issues and still
 unchecked plan items from the approved discovery parent, ranks the exact current
-repository source inventory, then asks Qwen4 to select a file. It is not a
+repository source inventory, lets Qwen4 inspect up to four exact blobs, and
+selects a write target only from inspected source. Plan context includes nearby
+headings, and recognized operator/legal/payment and cross-repository issues are deferred
+without inference. One slot each cycle is reserved for proactively inspecting
+source for a reproducible defect, including when a planning backlog exists. It is not a
 finite-choice system. There are no host-authored solutions or reference patches.
 
 For each selected one-file subtask:
@@ -14,12 +18,16 @@ For each selected one-file subtask:
    genuine failing cases and passing preservation cases. Trusted host validates
    test schema, executes the full module in the existing isolated local image,
    and requires the red/preservation split. A fresh same-model role reviews
-   whether these tests demonstrate the discovery requirement.
+   whether these tests demonstrate the discovery requirement. One bounded test-plan
+   revision is allowed before authorship; rejected plans and results are retained.
+   For proactive source audits, an ordinary paused queue item is created only
+   after the frozen red/preservation split and review pass.
 3. Freeze the plan and tests, verify the host's approved execution scope and
    current main, and admit the exact owner plan. The author writes actual
    unique-anchor edits to the source. No model can select a tool command or
    a different write path. No test changes are permitted.
-4. Run the same frozen tests and compare module export/import surface, then
+4. Run the same frozen tests and compare module export/import surface (only explicitly tested missing feature
+   exports may be added), then
    request a fresh semantic review. Up to two durable attempts, with failures
    and feedback preserved. A restart cannot blindly reissue a claimed attempt;
    completed grades can be reconciled into the owner review outbox.
@@ -27,8 +35,11 @@ For each selected one-file subtask:
    owner review API. Publication, merge, and deployment are separate actions.
 
 Initial scope is **one existing FBM TS/JS/TSX/JSX source module**, existing
-exported functions with JSON-compatible arguments/results, and literal mocked
-import boundaries. Existing test image and exact TypeScript compiler are
+exported functions with JSON-compatible arguments/results, literal mocked
+import boundaries, bounded call traces, JSX child-text/value projections, and
+literal browser/localStorage fixtures. Existing modules may gain a specifically
+tested local feature export. JSX projections are not mounted React or browser
+tests. Read-only cross-file context does not authorize multi-file writes. Existing test image and exact TypeScript compiler are
 required. No real network, browser, DB, shell, package installations, production
 mounts, actual checkout writes, or new dependencies. Model-generated code is
 only executed inside the disposable test container; the VM is not an isolation
@@ -47,8 +58,8 @@ old finite dispatcher timers, checks old inference is inactive and leaves the
 legacy pauses and discovery cadence intact. An ordinary-user systemd service
 runs the fixed pinned Qwen4 engine using the existing 16-core allowance,
 shared worker lock, resource/production guards, memory ceiling, and fixed
-loopback endpoint. No new sudoers entry. The service processes up to three
-backlog signals per invocation, reuses the same model runtime within a run,
+loopback endpoint. No new sudoers entry. The service handles one eligible backlog item and one proactive source-audit
+slot per invocation (plus bounded no-inference issue triage), reuses the same model runtime within a run,
 and schedules again ten minutes after completion. No new model downloads.
 
 Inspect: `sudo journalctl -u ibis-autonomous-development.service -n 80 --no-pager -o cat`.
@@ -57,7 +68,8 @@ Resume: remove only that pause file when approved. Previous finite queue
 records, failed claims, artifacts and review receipts are not reset. A prior
 admission is not eligible for this worker unless it has this workflow's frozen
 plan for the current main. Terminal blocked work is recorded with a reason
-and isn't attempted again for the same commit; fresh discovery after main
+and isn't attempted again for the same runner evidence revision and source commit;
+BF uses its own evidence namespace, and never rebinds BE admissions or grades. Fresh discovery after main
 changes can be re-evaluated if never admitted. An interrupted plan without a
 sealed plan is not blindly replayed. Inspect or explicitly reconcile old
 admissions and interrupted work rather than deleting evidence.
@@ -65,8 +77,14 @@ admissions and interrupted work rather than deleting evidence.
 Reported wall time includes planning, authoring, bounded retries, test execution,
 same-model review, and owner settlement within each run. It excludes human
 review, merge/deployment and subsequent full integration testing. Local fixture
-tests validate schema/flow, including two unrelated work items, actual durable
-owner settlement and retry; they do not qualify real model output, Fedora
+tests validate schema/flow, including two unrelated work items, proactive
+audit intake only after red and review, a rejected test-plan retry, actual durable
+owner settlement, Node fixture execution and author retry; they do not qualify real model output, Fedora
 container execution, full app behavior or general autonomy. First live
 acceptance is two genuinely unprepared discoveries reaching review with
 model-authored repairs; blocked tasks do not count.
+
+The initial BE run completed with three planner deferrals and zero verified
+repairs. That is not a working-repair qualification. BF addresses the selection
+and test-adapter bottlenecks; real live output remains the acceptance gate.
+No prior admission or operator setting is changed by this upgrade.
