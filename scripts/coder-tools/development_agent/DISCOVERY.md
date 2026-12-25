@@ -2,8 +2,7 @@
 
 Discovery is the intake stage, not an executor. It discovers work even if the
 owner queue is empty. A configured repository is inspected via bounded,
-read-only GitHub requests for open non-PR issues, failed completed main-branch
-workflow runs, and Markdown planning checkboxes in conventional plan/roadmap/
+read-only GitHub requests for open non-PR issues, latest completed failed workflows on the exact current main commit, and Markdown planning checkboxes in conventional plan/roadmap/
 backlog/TODO/checklist files. Explicitly allowlisted Docker containers and
 systemd services are read through bounded recent logs; only error categories
 and counts are retained. No raw log text, issue bodies, issue titles, or plan
@@ -47,9 +46,14 @@ may be added. Private GitHub repositories are reported unavailable; this
 initial transport requires no token. For plans, this scans up to 12 eligible
 Markdown files and 30 unchecked items per file, not arbitrary prose,
 ChatGPT Library content or other private documents. GitHub scans are bounded
-to the newest 50 open issue rows and 30 failed main workflow rows; a truncated
-Git tree or invalid source is not treated as zero defects. Log scans are
-bounded to recent 15-minute/200-line windows and 256 KiB per service. Error
+to the newest 50 open issue rows and one complete page of at most 100
+workflow runs on the current main SHA. A newer successful or in-progress
+run of the same workflow supersedes an earlier failure. Moving main refs,
+truncated workflow/tree pages and invalid sources are reported unavailable,
+not as zero defects. Explicitly named Blackmask plan paths remain owner-only
+and are excluded from automatic intake. Log scans use overlapping 45-minute/
+200-line windows (for a 30-minute timer) and 256 KiB per service; high-volume
+logs or missed scans can still leave gaps. Error
 categories are triage signals, not reproduced defects. Use independently
 verified scoped tests to admit actual development work.
 
@@ -68,6 +72,11 @@ in place. One process holds an exclusive discovery lock; no model is loaded,
 no engine service or production container is restarted, and no GitHub writes
 are made. An operator-installed timer can invoke this same bounded command;
 this repository change does not install or enable a service/timer.
+
+The scan also emits bounded read-only triage of up to 500 paused discovery
+children. A CI task whose exact identity binds a historical main SHA is
+reported as historical, not reopened, closed, or considered a verified defect.
+Missing evidence is inconclusive. All triage remains non-executable.
 
 A separate planner must verify current source, reproduce actual defects,
 freeze task-scoped acceptance tests and independently approve a pack before
