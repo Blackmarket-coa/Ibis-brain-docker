@@ -35,7 +35,7 @@ class StagedDevelopment:
         self.work, self.runner = work, runner
 
     @classmethod
-    def fedora(cls, *, owner, base, root, engine, model, pins, running, pack_sha256):
+    def fedora(cls, *, owner, base, root, engine, model, pins, running, pack_sha256, run=None):
         # The service hides this entire directory (including trusted tests,
         # reference choices and preflight) from the inference unit.
         directory = Path(root).resolve(strict=True) / "prepared"
@@ -45,7 +45,7 @@ class StagedDevelopment:
         pack = strict_json(raw)
         checker = NodeImageChecks(directory, pack["image"], pack["harness_sha256"])
         work = PreparedWork(directory, pack_sha256, owner, checker)
-        runner = FedoraWaveRunner(base, root, engine, model, pins, running, work.prompt, work.grade)
+        runner = FedoraWaveRunner(base, root, engine, model, pins, running, work.prompt, work.grade, **({"run":run} if run is not None else {}))
         return cls(work, runner)
 
     @contextlib.contextmanager
