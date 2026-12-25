@@ -1,0 +1,41 @@
+{
+  "issue": 912,
+  "base_commit": "faee8f75411f296c031e7154f0e11f14a78f1656",
+  "integration_checks": [
+    "exports_preserved",
+    "read_invalid_json",
+    "read_blocked",
+    "read_other_state",
+    "read_empty",
+    "round_trip",
+    "clear_normal",
+    "read_no_window",
+    "write_no_window"
+  ],
+  "tasks": [
+    {
+      "id": "A",
+      "path": "vendor-panel/src/components/onboarding/launch-wizard-steps.tsx",
+      "blob": "5afb61c3039551fa5e465168ac233c11d1ec3f6c",
+      "requirements": "The backend can create a draft before rememberProduct calls writeWizardProduct. Optional localStorage failures must not cause the successfully created draft to be reported as failed or prevent the caller updating its in-memory state. Treat failure to read the localStorage property, setItem (including quota/security errors), or removeItem as best-effort persistence failures. Preserve successful writes/removal, key, state ID binding, quantity and SSR behavior. Do not change backend calls or claim durable resume when storage is unavailable. Scoped subtask of issue #912 and checklist A9; not the whole issue.",
+      "anchor": "  if (typeof window === \"undefined\") return\n  if (product) {\n    window.localStorage.setItem(\n      KEY,\n      JSON.stringify({ state_id: stateId, ...product })\n    )\n  } else {\n    window.localStorage.removeItem(KEY)\n  }",
+      "choices": {
+        "a": "  if (typeof window === \"undefined\") return\n  try {\n    if (product) {\n      window.localStorage.setItem(\n        KEY,\n        JSON.stringify({ state_id: stateId, ...product })\n      )\n    } else {\n      window.localStorage.removeItem(KEY)\n    }\n  } catch {\n    // Browser storage is optional. The backend-created draft and current\n    // wizard state must remain usable even when persistence is unavailable.\n  }",
+        "b": "  if (typeof window === \"undefined\") return\n  if (product) {\n    try {\n      window.localStorage.setItem(\n        KEY,\n        JSON.stringify({ state_id: stateId, ...product })\n      )\n    } catch {\n      // Browser storage is optional.\n    }\n  } else {\n    window.localStorage.removeItem(KEY)\n  }"
+      },
+      "reference": "a",
+      "reviewed": [
+        "a"
+      ],
+      "checks": [
+        "quota_write",
+        "security_write",
+        "getter_write",
+        "remove_failed",
+        "getter_clear",
+        "caller_continues_after_write",
+        "caller_continues_after_clear"
+      ]
+    }
+  ]
+}
