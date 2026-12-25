@@ -28,7 +28,7 @@ def payload_hash(payload):
 
 def create_followup(database, policy_file, *, request, parent_request,
                     instruction, acceptance, priority="normal", execution_profile=None,
-                    start_paused=False):
+                    start_paused=False, expected_parent_scope_sha256=None):
     """Persist an owner follow-up with inherited, approved source evidence."""
     if not isinstance(request, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,119}", request):
         raise ValueError("Request must be a lowercase identifier of 1 to 120 characters")
@@ -59,6 +59,10 @@ def create_followup(database, policy_file, *, request, parent_request,
             if len(parents) != 1 or parents[0]["id"] not in policy:
                 raise ValueError("Parent request is outside the approved scope")
             parent = parents[0]
+            if expected_parent_scope_sha256 is not None:
+                identity = {k: parent[k] for k in ("id", "request", "source", "digest")}
+                if expected_parent_scope_sha256 != payload_hash(identity):
+                    raise ValueError("Pinned owner parent scope changed")
             allowed = policy[parent["id"]]
             if (parent["source"], parent["digest"]) != (allowed["source"], allowed["digest"]):
                 raise ValueError("Parent evidence changed; review required")
