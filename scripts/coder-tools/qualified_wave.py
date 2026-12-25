@@ -7,16 +7,19 @@ from development_agent.fedora import command, require
 
 BROKER="/usr/local/libexec/ibis-qualified-wave"
 
-def broker_run(root, *, delegate=command, invoke=None):
+def broker_run(root, *, delegate=command, invoke=None, broker=BROKER, request=None):
     root=Path(root)
     def send(action, key=None):
-        request={"action":action}
+        payload={"action":action}
         if key is not None:
+            if request is not None:
+                require(re.fullmatch(r"ibis-discovery-[a-f0-9]{64}",request),"invalid request scope")
+                payload["request"]=request
             require(re.fullmatch(r"[a-f0-9]{64}",key),"invalid wave key")
-            request["key"]=key
+            payload["key"]=key
         if invoke is not None:
-            return invoke(request)
-        p=subprocess.run(["/usr/bin/sudo","-n",BROKER],input=json.dumps(request),text=True,
+            return invoke(payload)
+        p=subprocess.run(["/usr/bin/sudo","-n",broker],input=json.dumps(payload),text=True,
                          capture_output=True,timeout=45)
         require(p.returncode==0,"qualified wave broker rejected: "+p.stderr[-500:])
         return p.stdout
