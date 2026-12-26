@@ -13,8 +13,8 @@ from .scheduler import encode, digest
 
 PREFIXES = ("storefront/src/", "backend/src/", "vendor-panel/src/", "admin-panel/src/")
 SENSITIVE = re.compile(r"auth|session|password|credential|secret|token|payment|stripe|checkout|"
-                       r"wallet|permission|security|migration|blackmask|\.env|\.test\.|\.spec\.", re.I)
-MAX_SOURCE = 24000
+                       r"wallet|permission|security|migration|blackmask|payout|disbursement|financial|hawala|legal|identity|\.env|\.test\.|\.spec\.", re.I)
+MAX_SOURCE = 48000
 
 
 def eligible_path(path):
@@ -24,12 +24,19 @@ def eligible_path(path):
 
 
 def ranked_paths(rows, requirement):
-    words = set(re.findall(r"[a-z0-9]{3,}", requirement.lower())) - {
-        "the", "and", "with", "from", "for", "this", "that", "user", "should", "issue"}
+    expanded=re.sub(r"([a-z0-9])([A-Z])",r"\1 \2",requirement)
+    words = set(re.findall(r"[a-z0-9]{3,}", expanded.lower())) - {
+        "the","and","with","from","for","this","that","user","should","issue","plan",
+        "review","source","file","implement","existing","feature","support","need"}
+    # Include singular/plural and compound file-name variants; explicit source
+    # paths take priority. Prefer source over generic directory-name matches.
+    words |= {w[:-1] for w in words if len(w)>4 and w.endswith("s")}
     def rank(row):
         p = row["path"].lower()
-        return (sum(4 for w in words if w in p) +
-                (2 if re.search(r"/(utils?|helpers?|lib)/", p) else 0))
+        name=p.rsplit("/",1)[-1]
+        return (sum((7 if w in name else 3) for w in words if w in p)
+                + (100 if row["path"] in requirement else 0)
+                + (2 if re.search(r"/(utils?|helpers?|lib)/", p) else 0))
     rows = [r for r in rows if r.get("mode") == "100644" and r.get("type") == "blob"
             and eligible_path(r.get("path")) and type(r.get("size")) is int
             and 0 < r["size"] <= MAX_SOURCE]
@@ -70,9 +77,11 @@ def validate_tests(spec):
             "test plan size")
     seen, distinct, red, preserve = set(), set(), 0, 0
     for row in cases:
-        require(type(row) is dict and set(row) in ({"id", "kind", "export", "args", "expected"},
-                             {"id", "kind", "export", "args", "expected", "mocks"}),
+        required={"id","kind","export","args","expected"}
+        require(type(row) is dict and required<=set(row) and set(row)<=required|{"mocks","globals","new_export"},
                 "test case schema")
+        require(type(row.get("new_export",False)) is bool and
+                (not row.get("new_export") or row["kind"]=="red"),"new export only for red feature case")
         name = row["id"]
         require(type(name) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", name)
                 and name not in seen, "unique test name")
@@ -92,13 +101,46 @@ def validate_tests(spec):
                         and type(descriptor) is dict and set(descriptor) in ({"value"}, {"return"}, {"throws"})
                         and ("throws" not in descriptor or descriptor["throws"] in ("Error","TypeError","RangeError")),
                         "literal fixture member")
-        key = encode([row["export"], row["args"], mocks])
+        globals_=row.get("globals",{})
+        require(type(globals_) is dict and set(globals_)<={"browser","storage"} and
+                type(globals_.get("browser",False)) is bool,"literal browser fixture")
+        if "storage" in globals_:
+            st=globals_["storage"]
+            require(globals_.get("browser") is True and type(st) is dict and set(st)=={"initial","deny"}
+                    and type(st["initial"]) is dict and len(st["initial"])<=24
+                    and all(type(k) is str and type(v) is str for k,v in st["initial"].items())
+                    and type(st["deny"]) is list and len(st["deny"])<=3
+                    and all(x in ("get","set","remove") for x in st["deny"]),"bounded storage fixture")
+        key = encode([row["export"], row["args"], mocks,globals_])
         require(key not in distinct, "duplicate test invocation")
         distinct.add(key)
         expected = row["expected"]
-        require(type(expected) is dict and set(expected) in ({"return"}, {"throws"})
-                and ("throws" not in expected or expected["throws"] in ("Error", "TypeError", "RangeError")),
-                "only exact JSON return or named synchronous exception")
+        require(type(expected) is dict, "test expectation")
+        keys=set(expected)
+        require(keys in ({"return"},{"throws"},{"undefined"},{"at","equals"},{"textIncludes"},{"textExcludes"},{"call"}),
+                "bounded exact assertion")
+        if keys=={"throws"}:
+            require(expected["throws"] in ("Error","TypeError","RangeError"),"exception name")
+        elif keys=={"undefined"}:
+            require(expected["undefined"] is True,"undefined result")
+        elif keys=={"at","equals"}:
+            path=expected["at"]
+            require(type(path) is list and 1<=len(path)<=12 and all(
+                (type(n) is str and 0<len(n)<=100 and n not in ("__proto__","constructor","prototype")) or
+                (type(n) is int and 0<=n<=1000) for n in path),"bounded result projection")
+        elif keys in ({"textIncludes"},{"textExcludes"}):
+            val=next(iter(expected.values()))
+            require(type(val) is str and 0<len(val)<=500,"rendered text assertion")
+        elif keys=={"call"}:
+            call=expected["call"]
+            require(type(call) is dict and set(call)=={"module","member","args","count"}
+                    and type(call["module"]) is str and type(call["member"]) is str
+                    and type(call["args"]) is list and len(call["args"])<=8
+                    and type(call["count"]) is int and 0<=call["count"]<=20
+                    and ((call["module"] in mocks and call["member"] in mocks[call["module"]]
+                          and "value" not in mocks[call["module"]][call["member"]]) or
+                         (call["module"]=="window.localStorage" and "storage" in globals_
+                          and call["member"] in ("getItem","setItem","removeItem"))),"bound call assertion")
         red += row["kind"] == "red"
         preserve += row["kind"] == "preserve"
     require(red >= 1 and preserve >= 2, "red plus two preservation controls required")
@@ -143,12 +185,16 @@ def test_receipt(result, raw, spec_bytes, spec):
 
 
 def red_green_baseline(result, spec):
+    require(all(t["export"] not in result["surface"] for t in spec["cases"] if t.get("new_export")),
+            "new feature must be absent from baseline")
     require(all(result["checks"][t["id"]] == (t["kind"] == "preserve") for t in spec["cases"]),
             "baseline must reproduce every red and pass every preservation check")
 
 
-def candidate_green(baseline, result):
-    return baseline["surface"] == result["surface"] and all(result["checks"].values())
+def candidate_green(baseline, result, spec=None):
+    additions={t["export"] for t in (spec or {}).get("cases",[]) if t.get("new_export")}
+    return (set(result["surface"])==set(baseline["surface"])|additions
+            and len(result["surface"])==len(set(result["surface"])) and all(result["checks"].values()))
 
 
 def review_ok(value):

@@ -1,6 +1,7 @@
 """Unattended, scope-authorized discovery -> tests -> authored patch -> owner review."""
 import concurrent.futures
 import contextlib
+import difflib
 import fcntl
 import http.client
 import json
@@ -18,7 +19,10 @@ from run_discovered_fbm import discovery_scope, private_dir
 from run_staged_fbm import PublicSource, IMAGE, MODEL_PINS, frozen
 from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path,
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
-from development_agent.discovery import PublicGitHub, discover_parent, finding, valid_path
+from development_agent.discovery import PublicGitHub, discover_parent, finding, valid_path, ACCEPTANCE
+from development_agent.work_navigation import (AUDIT_PREFIX, issue_triage, parse_audit, audit_requirement,
+    audit_candidates, source_bytes, source_preview, inspection_paths)
+from followups import create_followup
 from development_agent.draft_publisher import REPO, blob_sha
 from development_agent.fedora import seal, load, read, fingerprint, pin_digest, command
 from development_agent.isolated_checks import NodeImageChecks
@@ -167,6 +171,8 @@ def signal_data(row, api, source, inventory):
                 "issue no longer open")
         signal=finding(REPO,"issue",n,text,"normal",{"number":n})
         requirement=str(value.get("title") or "")+"\n"+str(value.get("body") or "")
+    elif text.startswith(AUDIT_PREFIX):
+        signal=parse_audit(text,inventory);requirement=audit_requirement(signal)
     else:
         m=re.fullmatch(r"Review an unchecked planning item in "+re.escape(REPO)+r"/(.+) \(item SHA256 ([a-f0-9]{64})\)\.",text)
         require(m is not None,"unsupported discovery kind")
@@ -175,12 +181,16 @@ def signal_data(row, api, source, inventory):
         row2=inventory[path];raw=source.blob(row2["sha"])
         require(len(raw)<=262144 and blob_sha(raw)==row2["sha"],"plan blob mismatch")
         matches=[]
-        for line in raw.decode().splitlines():
+        lines=raw.decode().splitlines()
+        for i,line in enumerate(lines):
             check=re.match(r"^\s*[-*+]\s+\[ \]\s+(.{1,1000})$",line)
-            if check and digest(check.group(1).strip().encode())==item:matches.append(check.group(1).strip())
+            if check and digest(check.group(1).strip().encode())==item:matches.append((i,check.group(1).strip()))
         require(len(matches)==1,"plan item removed or ambiguous")
         signal=finding(REPO,"plan",[path,item],text,"low",{"path":path,"item_sha256":item})
-        requirement=matches[0]
+        idx,requirement=matches[0]
+        headings=[line for line in lines[:idx] if re.match(r"^#{1,6} ",line)]
+        if headings:
+            requirement+="\nPlanning context (not additional tasks):\n"+("\n".join(headings[-2:]+lines[max(0,idx-3):idx+4]))[:1800]
     require(signal["request"]==row["request"] and 0<len(requirement)<=12000,"discovery identity or length")
     return signal,requirement
 
@@ -191,47 +201,130 @@ def current_row(owner, request, status, admitted):
 
 
 def prepare(ctx, root, signal, requirement, inventory):
-    request=signal["request"]
-    check=lambda: current_row(ctx.owner,request,"paused",False)
+    request=signal["request"];audit=signal["kind"]=="source-audit"
+    def check():
+        row=queue_rows(ctx.owner.database).get(request)
+        if audit and row is None:return
+        current_row(ctx.owner,request,"paused",False)
     ctx.guard.check();check()
-    ranked=ranked_paths(list(inventory.values()),requirement)
-    require(ranked,"no matching bounded source paths")
-    paths={r["path"]:r for r in ranked}
-    selected=select_path(ctx.model.ask(root,"select", "Select ONE existing file likely to contain a reproducible "
-        "defect relevant to this issue/plan. Only existing exported functions taking JSON arguments "
-        "with pure behavior or literal mocked module imports are testable now. Prefer utility files. If no plausible source return null. "
-        'Return {"path":path-or-null,"reason":"..."}.'+"\nRequirement:\n"+requirement+
-        "\nInventory:\n"+encode(list(paths))),paths)
-    require(selected is not None,"planner found no supported source")
-    raw=ctx.source.blob(paths[selected]["sha"])
-    require(blob_sha(raw)==paths[selected]["sha"] and 0<len(raw)<=MAX_SOURCE,"source binding")
-    raw.decode("utf-8");frozen(root/"baseline.ts",raw)
+    cache=getattr(ctx,"source_cache",None)
+    if audit:
+        selected=signal["evidence"]["path"]
+        require(inventory[selected]["sha"]==signal["evidence"]["blob"],"audit source moved")
+        paths={selected:inventory[selected]}
+        raw=source_bytes(ctx.source,paths[selected],cache)
+    else:
+        ranked=ranked_paths(list(inventory.values()),requirement)
+        require(ranked,"no matching bounded source paths")
+        paths={r["path"]:r for r in ranked}
+        if len(paths)==1:
+            inspect=list(paths)
+        else:
+            inspect=inspection_paths(ctx.model.ask(root,"navigate","Choose up to four existing paths to inspect "
+                "for one local, testable subtask. A path is evidence, not write permission. Prefer implementation and caller context, "
+                "not broad directory guesses. Return {\"paths\":[exact paths],\"reason\":\"...\"}. "
+                "No security, payment, identity, permissions or production changes. "
+                "\nRequirement:\n"+requirement+"\nRanked current paths:\n"+encode(list(paths))),paths)
+        require(inspect,"navigator found no supported source")
+        inspected={}
+        for i,name in enumerate(inspect):
+            check();ctx.guard.check()
+            inspected[name]=source_bytes(ctx.source,paths[name],cache)
+            frozen(root/("navigation-"+str(i)+".ts"),inspected[name])
+        seal(root/"navigation.json",{"head":ctx.head,"files":[{"path":p,"blob":paths[p]["sha"],
+             "sha256":digest(inspected[p]),"evidence_file":"navigation-"+str(i)+".ts"}
+             for i,p in enumerate(inspect)]})
+        selection=ctx.model.ask(root,"select", "Choose ONE inspected file for a reproducible "
+            "defect or a narrow local feature in this discovery. Testable scope: exported functions/components "
+            "taking JSON arguments, literal mocked imports, JSX result projections or localStorage fixtures. "
+            "A feature may add one export to an existing module if required by the plan. "
+            "Do not infer unrelated requirements. If no plausible source return null. "
+            'Return {"path":path-or-null,"reason":"..."}.'+"\nRequirement:\n"+requirement+
+            "\nSource evidence (excerpts, not authoritative beyond shown lines):\n"+
+            encode({name:source_preview(v,requirement) for name,v in inspected.items()}))
+        selected=select_path(selection,inspected)
+        require(selected is not None,"planner found no supported source: "+selection["reason"])
+        raw=inspected[selected]
+    frozen(root/"baseline.ts",raw)
     check();ctx.guard.check()
-    spec=validate_tests(ctx.model.ask(root,"test-plan",
-       "Act as test engineer, NOT implementer. Derive a narrow requirement supported by the discovery and source. "
-       "Do not propose a patch. Write tests for existing exported functions in this exact file only; "
-       "at least one desired behavior that currently fails, and at least two distinct preservation controls. "
-       "No real dependencies, browser, timers, filesystem or mock code. "
+    prompt=("Act as test engineer, NOT implementer. Derive one narrow requirement supported by the discovery and source. "
+       "Do not propose a patch. Write a reproducible red test and at least two distinct passing preservation controls. "
+       "If no defensible local behavior can be tested, return {\"unsupported\":\"specific reason\"}. "
+       "No invented defects, real dependencies, browser, timers, filesystem or mock code. "
        'Return {"requirement":"specific bounded behavior","cases":[{"id":"name","kind":"red or preserve",'
        '"export":"functionName","args":[JSON values],"expected":{"return":JSON value}}]}. '
-       'For exceptions use {"throws":"Error"} (or TypeError/RangeError). Optional per-case "mocks": {"module-as-imported":{"exportName":{"return":JSON value}}}; member descriptors are value, return, or throws. Every runtime import must have literal fixtures; no real module loading. Async functions may resolve from these fixtures but no timers or I/O. '
-       "Do not fabricate a failing case unrelated to discovery.\nRequirement:\n"+requirement+"\nSource:\n"+raw.decode()))
-    test_bytes=encode({**spec,"path":selected}).encode()
+       'Other expectation shapes: {"throws":"Error"} (or TypeError/RangeError), {"undefined":true}, '
+       '{"at":["key",0],"equals":JSON value}, {"textIncludes":"rendered child text"}, {"textExcludes":"rendered child text"}, '
+       '{"call":{"module":"literal import","member":"name","args":[JSON values],"count":1}}. '
+       'Optional per-case "mocks": {"module-as-imported":{"exportName":{"return":JSON value}}}; descriptors are value, return, or throws. '
+       "Every accessed runtime import/member needs a literal fixture. Async resolved calls supported; JSX is projected, not browser mounted. "
+       'Optional "globals":{"browser":true,"storage":{"initial":{"key":"value"},"deny":["get","set","remove"]}}; '
+       'storage call module is "window.localStorage". For a missing feature export only, use "new_export":true on red cases; '
+       "preservation tests must call existing exports. No behavior outside the pinned file. "
+       +("This is an audit: existing exports only; do not add a feature. " if audit else "")
+       +"\nRequirement:\n"+requirement+"\nSource:\n"+raw.decode())
+    feedback=""
+    for n in (1,2):
+        check();ctx.guard.check()
+        proposed=ctx.model.ask(root,"test-plan" if n==1 else "test-plan-retry",prompt+feedback)
+        if set(proposed)=={"unsupported"}:
+            require(type(proposed["unsupported"]) is str and 0<len(proposed["unsupported"])<=1000,"unsupported reason")
+            raise ValueError("test engineer deferred: "+proposed["unsupported"])
+        d=root/("plan-test-"+str(n));private_dir(d)
+        try:
+            spec=validate_tests(proposed)
+            require(not audit or not any(t.get("new_export") for t in spec["cases"]),"audit may not add features")
+            test_bytes=encode({**spec,"path":selected}).encode()
+            frozen(d/"tests.json",test_bytes)
+            baseline=ctx.test(d,raw,test_bytes,spec)
+            seal(d/"baseline-result.json",baseline)
+            red_green_baseline(baseline,spec)
+            break
+        except (RuntimeError,ValueError,KeyError,TypeError) as exc:
+            reason=type(exc).__name__+": "+str(exc)[:500]
+            seal(d/"rejected.json",{"reason":reason})
+            if n==2:raise
+            observed=load(d/"baseline-result.json") if (d/"baseline-result.json").exists() else None
+            feedback="\nPrior test plan failed validation. Correct only the test plan or defer. "+encode({"error":reason,"observed":observed})
     frozen(root/"tests.json",test_bytes)
-    baseline=ctx.test(root,raw,test_bytes,spec)
-    red_green_baseline(baseline,spec)
-    # Separate fresh role validates the intended behavior BEFORE author sees tests.
+    # Separate role validates the intended behavior BEFORE author sees tests.
     ctx.guard.check();check()
-    require(review_ok(ctx.model.ask(root,"test-review","Review whether the red test(s) represent a genuine issue "
-        "requirement and preservation controls are meaningful. Reject unsupported scope, invented requirements, "
-        'tests that merely encode implementation quirks, or security-sensitive behavior. Return {"approve":true/false,'
-        '"reason":"..."}.\n'+encode({"discovery":requirement,"source":raw.decode(),"test_plan":spec,"observed":baseline}))),
+    require(review_ok(ctx.model.ask(root,"test-review","Review whether the red test(s) represent a genuine "
+        "requirement from the discovery or demonstrably broken existing source contract, and preservation controls are meaningful. "
+        "Reject unsupported scope, invented requirements, missing fixture artifacts, tests that merely encode implementation quirks, "
+        'or security-sensitive behavior. Return {"approve":true/false,"reason":"..."}.'+"\n"+
+        encode({"discovery":requirement,"source":raw.decode(),"test_plan":spec,"observed":baseline}))),
         "test plan review rejected")
     plan={"request":request,"base_commit":ctx.head,"path":selected,"blob":paths[selected]["sha"],
           "source_sha256":digest(raw),"test_sha256":digest(test_bytes),"baseline":baseline,
           "requirement":requirement,"harness_sha256":digest(ctx.harness),"image":IMAGE}
     seal(root/"plan.json",plan)
     return plan
+
+
+def admit_audit(ctx,signal,root,plan):
+    # The absence of a queue row does not authorize publishing a guessed defect.
+    # Bind the pinned source, actual red/preservation outcome and test review
+    # before creating an ordinary initially-paused discovery.
+    request=signal["request"]
+    require(signal["kind"]=="source-audit" and ctx.source.ref("main")==ctx.head,"audit head changed")
+    raw=read(root/"baseline.ts");tests=read(root/"tests.json")
+    spec=load(root/"tests.json");spec.pop("path")
+    validate_tests(spec);red_green_baseline(test_receipt(plan["baseline"],raw,tests,spec),spec)
+    require(plan==load(root/"plan.json") and plan["request"]==request and plan["base_commit"]==ctx.head
+        and plan["path"]==signal["evidence"]["path"]
+        and plan["blob"]==signal["evidence"]["blob"]==blob_sha(raw)
+        and plan["source_sha256"]==digest(raw) and plan["test_sha256"]==digest(tests)
+        and plan["harness_sha256"]==digest(ctx.harness) and plan["image"]==IMAGE
+        and not any(t.get("new_export") for t in spec["cases"])
+        and review_ok(object_response(read(root/"test-review.response.json"))),"audit test evidence incomplete")
+    ctx.guard.check()
+    parent=discover_parent(ctx.owner.database,ctx.owner.policy,ctx.scope)
+    result=create_followup(ctx.owner.database,ctx.owner.policy,request=request,parent_request=parent["request"],
+        instruction=signal["instruction"],acceptance=ACCEPTANCE,priority=signal["priority"],start_paused=True,
+        expected_parent_scope_sha256=ctx.scope["parent_scope_sha256"])
+    current_row(ctx.owner,request,"paused",False)
+    return result["outcome"]=="created"
 
 
 def handoff(ctx,root,signal,plan):
@@ -277,20 +370,21 @@ def handoff(ctx,root,signal,plan):
                         "minimal real source edit. Return exactly "
                         '{"edits":[{"old":"unique exact substring","new":"replacement"}]}. '
                         "No path changes, imports, new dependencies, test modifications, credentials or security changes. "
-                        "Preserve exports and existing behavior.\n"+encode({"discovery":plan["requirement"],
+                        "Preserve existing exports and behavior; add only explicitly tested new exports if any.\n"+encode({"discovery":plan["requirement"],
                         "source":raw.decode(),"tests":spec,"baseline":plan["baseline"],"retry_feedback":feedback}))
                     candidate=apply_edits(raw,patch)
                     result=ctx.test(attempt,candidate,tests,spec)
                     seal(attempt/"test-result.json",result)
-                    if not candidate_green(plan["baseline"],result):
+                    if not candidate_green(plan["baseline"],result,spec):
                         reason="failed checks: "+encode([k for k,v in result["checks"].items() if not v])+"; export surface must match"
                     else:
                         ready(request);current_row(ctx.owner,request,"queued",True)
                         review=ctx.model.ask(attempt,"review","Act as fresh reviewer, not author. Compare exact full "
-                            "original and candidate, issue and frozen tests. Reject unrelated changes, unsafe behavior, "
+                            "original and candidate diff, issue and frozen tests. Reject unrelated changes, unsafe behavior, "
                             'test loopholes, regressions or incomplete stated local repair. Return {"approve":true/false,'
                             '"reason":"..."}.\n'+encode({"discovery":plan["requirement"],"source":raw.decode(),
-                            "candidate":candidate.decode(),"tests":spec,"actual_checks":result}))
+                            "candidate_diff":"".join(difflib.unified_diff(raw.decode().splitlines(True),candidate.decode().splitlines(True))),
+                            "tests":spec,"actual_checks":result}))
                         ok=review_ok(review);reason=review["reason"]
                 except (RuntimeError,ValueError,KeyError,TypeError) as exc:
                     reason=type(exc).__name__+": "+str(exc)[:400]
@@ -311,7 +405,7 @@ def handoff(ctx,root,signal,plan):
         ok=grade["pass"]
         if ok:
             result=test_receipt(load(attempt/"test-result.json"),candidate,tests,spec)
-            require(candidate_green(plan["baseline"],result) and
+            require(candidate_green(plan["baseline"],result,spec) and
                     review_ok(object_response(read(attempt/"review.response.json"))) and
                     candidate==apply_edits(raw,object_response(response)),"positive grade evidence")
         ready(request);current_row(ctx.owner,request,"queued",True)
@@ -348,47 +442,90 @@ def main():
             result=NodeImageChecks(root,IMAGE,digest(harness))({"A":raw,"B":test_bytes})
             guard.check();return test_receipt(result,raw,test_bytes,spec)
         ctx=SimpleNamespace(owner=owner,scope=scope,source=source,head=head,inventory=inventory,
-                            guard=guard,model=model,harness=harness,test=test)
-        rows=queue_rows(owner.database);selected=[]
-        for request,row in rows.items():
-            root=state/(request+"-"+head)
-            own=(root/"plan.json").is_file()
-            supported=row["instruction"].startswith(("Investigate open GitHub issue "+REPO+"#",
-                                                       "Review an unchecked planning item in "+REPO+"/"))
-            if (root/"summary.json").exists():continue
-            if supported and ((row["status"]=="paused" and not row["admitted"])
-                              or (own and row["admitted"] and row["status"] in ("queued","awaiting_review"))):
-                selected.append((not own,request,row,root))
-        selected.sort(key=lambda r:(r[0], "issue" not in r[2]["instruction"],r[1]))
-        verified=0
+                            guard=guard,model=model,harness=harness,test=test,source_cache={})
+        rows=queue_rows(owner.database);selected=[];triaged=0;resolved={}
+        # New evidence namespace, not a reset. An old admission must be
+        # reconciled with its original immutable harness, never rebound here.
+        def result_root(request):
+            return state/(request+"-"+head+"-bf1")
+        def summary(root,request,status,reason,elapsed,created=False):
+            data={"request":request,"base_commit":head,"state":status,"reason":reason,
+                  "verified_repairs":int(status=="awaiting_review"),"inclusive_seconds":elapsed,
+                  "audit_task_created":created,
+                  "scope":"single existing source module; model-authored JSON tests, patch, separate same-model review; no full suite",
+                  "github_writes":False,"deployment_authorized":False}
+            seal(root/"summary.json",data);print(encode(data),flush=True)
+            return data
+        supported_prefixes=("Investigate open GitHub issue "+REPO+"#",
+             "Review an unchecked planning item in "+REPO+"/",AUDIT_PREFIX)
+        # Cheap triage before any model asks. Never interpret an operator or
+        # cross-repository task as permission to modify unrelated FBM files.
         try:
-            for _,request,row,root in selected[:3]:
+            for request,row in sorted(rows.items()):
+                root=result_root(request);own=(root/"plan.json").is_file()
+                if (root/"summary.json").exists():continue
+                if row["admitted"]:
+                    if own and row["status"] in ("queued","awaiting_review"):
+                        selected.append((0,request,row,root))
+                    continue
+                if row["status"]!="paused" or not row["instruction"].startswith(supported_prefixes):continue
+                if row["instruction"].startswith(supported_prefixes[0]) and len(resolved)<8:
+                    guard.check()
+                    try:signal,requirement=signal_data(row,api,source,inventory)
+                    except (RuntimeError,ValueError,KeyError,OSError):continue
+                    resolved[request]=(signal,requirement)
+                    category=issue_triage(requirement)
+                    if category:
+                        private_dir(root)
+                        summary(root,request,category,"scope triage; no code or owner setting changed",0)
+                        triaged+=1;continue
+                # Prefer concrete plan work over broad open issue requests.
+                selected.append((1 if own else 2 if row["instruction"].startswith(supported_prefixes[1]) else 3,
+                                 request,row,root))
+            selected.sort(key=lambda r:r[:2])
+            eligible=len(selected)
+            # Resume existing work first; reserve one slot for proactive
+            # source inspection regardless of the discovery backlog.
+            work=selected[:1]
+            audits=audit_candidates(inventory,set(rows),state,head)
+            if audits:
+                signal=audits[0];request=signal["request"]
+                resolved[request]=(signal,audit_requirement(signal))
+                work.append((4,request,signal,result_root(request)))
+            verified=created_count=0
+            for _,request,row,root in work:
                 guard.check();private_dir(root)
                 if not (root/"started.json").exists():seal(root/"started.json",{"epoch":time.time()})
+                created=False
                 try:
-                    signal,requirement=signal_data(row,api,source,inventory)
-                    if (root/"plan.json").exists():plan=load(root/"plan.json")
-                    else:plan=prepare(ctx,root,signal,requirement,inventory)
-                    require(plan["requirement"]==requirement,"discovery text changed since plan")
-                    status=handoff(ctx,root,signal,plan);reason=None
+                    signal,requirement=resolved.get(request) or signal_data(row,api,source,inventory)
+                    category=issue_triage(requirement) if signal["kind"]=="issue" else None
+                    if category:
+                        status=category;reason="scope triage; no code or owner setting changed";triaged+=1
+                    else:
+                        if (root/"plan.json").exists():plan=load(root/"plan.json")
+                        else:plan=prepare(ctx,root,signal,requirement,inventory)
+                        require(plan["requirement"]==requirement,"discovery text changed since plan")
+                        if signal["kind"]=="source-audit" and request not in queue_rows(owner.database):
+                            created=admit_audit(ctx,signal,root,plan)
+                        status=handoff(ctx,root,signal,plan);reason=None
                 except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
                     # No reset or automatic admission for an unsupported or failed task.
                     guard.check()
                     status="blocked";reason=type(exc).__name__+": "+str(exc)[:400]
                 elapsed=max(0,time.time()-load(root/"started.json")["epoch"])
-                summary={"request":request,"base_commit":head,"state":status,"reason":reason,
-                         "verified_repairs":int(status=="awaiting_review"),"inclusive_seconds":elapsed,
-                         "scope":"single existing source module; model-authored JSON tests, patch, separate same-model review; no full suite",
-                         "github_writes":False,"deployment_authorized":False}
-                seal(root/"summary.json",summary)
-                verified+=summary["verified_repairs"];print(encode(summary),flush=True)
+                data=summary(root,request,status,reason,elapsed,created)
+                verified+=data["verified_repairs"];created_count+=int(created)
         finally:model.close()
         guard.check()
         secs=time.monotonic()-started
-        print(encode({"stage":"BE","eligible":len(selected),"verified_repairs":verified,
+        print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
+            "source_audit_tasks_created":created_count,"triaged_without_inference":triaged,
             "inclusive_seconds":secs,"verified_repairs_per_hour":verified*3600/secs if secs else None,
-            "unresolved_other_admissions":sum(r["admitted"] and r["status"]=="queued" for r in rows.values()),
-            "inference_requests":model.requests,"unsupported_discoveries":sum(not r["instruction"].startswith(("Investigate open GitHub issue "+REPO+"#","Review an unchecked planning item in "+REPO+"/")) for r in rows.values()),
+            "unresolved_other_admissions":sum(r["admitted"] and r["status"]=="queued"
+                and not (result_root(r["request"])/"plan.json").is_file() for r in rows.values()),
+            "inference_requests":model.requests,
+            "unsupported_discoveries":sum(not r["instruction"].startswith(supported_prefixes) for r in rows.values()),
             "production_modified":False,"deployment_authorized":False}),flush=True)
 
 

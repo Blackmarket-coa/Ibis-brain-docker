@@ -127,3 +127,110 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(owner.review_artifact(signal["request"],path),expected)
                 self.assertEqual(owner.view(signal["request"])["tasks"]["A"]["attempts"],i)
                 self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
+
+
+class NavigationTests(unittest.TestCase):
+    def test_operator_and_cross_repo_triage(self):
+        from development_agent.work_navigation import issue_triage
+        self.assertEqual(issue_triage("Enable GitHub Actions on Blackstar"),"owner_decision_required")
+        self.assertEqual(issue_triage("[Blackout] Harden nginx\nwork belongs in the Blackout repo"),"outside_approved_repository")
+        self.assertEqual(issue_triage("Stripe Connect payout adapter"),"owner_decision_required")
+        self.assertIsNone(issue_triage("Correct the vendor product date filter"))
+
+    def test_navigation_and_blob_binding(self):
+        from development_agent.work_navigation import inspection_paths, source_bytes
+        path="backend/src/utils/date.ts";row={"sha":blob_sha(b"abc"),"path":path}
+        self.assertEqual(inspection_paths({"paths":[path],"reason":"date"},{path:row}),[path])
+        for paths in (["other"],[path,path]):
+            with self.assertRaises(ValueError):inspection_paths({"paths":paths,"reason":"x"},{path:row})
+        class Source:
+            def blob(self,sha):return b"abc"
+        self.assertEqual(source_bytes(Source(),row,{}),b"abc")
+        with self.assertRaises(ValueError):source_bytes(Source(),{**row,"sha":"0"*40},{})
+
+    def test_audit_selection_and_current_blob_identity(self):
+        from development_agent.work_navigation import audit_signal,audit_candidates,parse_audit
+        path="vendor-panel/src/utils/date.ts";sha=blob_sha(b"abc");head="a"*40
+        row={"path":path,"sha":sha,"size":3}
+        signal=audit_signal(path,sha)
+        self.assertEqual(parse_audit(signal["instruction"],{path:row}),signal)
+        with self.assertRaises(ValueError):parse_audit(signal["instruction"],{path:{**row,"sha":"b"*40}})
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertEqual(audit_candidates({path:row},set(),root,head),[signal])
+            self.assertEqual(audit_candidates({path:row},{signal["request"]},root,head),[])
+            d=root/(signal["request"]+"-"+head+"-bf1");d.mkdir();(d/"summary.json").write_text("{}")
+            self.assertEqual(audit_candidates({path:row},set(),root,head),[])
+
+    def test_feature_export_preserves_surface(self):
+        spec=AutonomousTests().spec()
+        spec["cases"][0].update(export="newAmount",new_export=True)
+        validate_tests(spec)
+        base={"surface":["amount","import:data"],"checks":{"negative":False,"zero":True,"positive":True}}
+        red_green_baseline(base,spec)
+        green={"surface":["amount","newAmount","import:data"],"checks":dict.fromkeys(base["checks"],True)}
+        self.assertTrue(candidate_green(base,green,spec))
+        self.assertFalse(candidate_green(base,{**green,"surface":["newAmount","import:data"]},spec))
+        self.assertFalse(candidate_green(base,{**green,"surface":green["surface"]+["unexpected"]},spec))
+        with self.assertRaises(ValueError):red_green_baseline({**base,"surface":green["surface"]},spec)
+
+    def test_fixture_schemas_and_node_runtime(self):
+        import subprocess
+        for expected in ({"at":["rows",0],"equals":2},{"textIncludes":"word"},{"undefined":True}):
+            spec=AutonomousTests().spec();spec["cases"][0]["expected"]=expected
+            validate_tests(spec)
+        spec=AutonomousTests().spec();spec["cases"][0].update(expected={"call":{"module":"data","member":"send","args":[3],"count":1}},mocks={"data":{"send":{"return":0}}})
+        validate_tests(spec)
+        spec["cases"][0]["mocks"]["data"]["send"]={"value":0}
+        with self.assertRaises(ValueError):validate_tests(spec)
+        subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_fixture_runtime.mjs"))],check=True,timeout=20)
+
+    def test_proactive_audit_intake_requires_red_and_review(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from development_agent.owner import OwnerDevelopment
+        from development_agent.qualified_queue import queue_rows
+        from development_agent.fedora import seal
+        from development_agent.work_navigation import audit_signal,audit_requirement
+        from run_autonomous_development import prepare,admit_audit,handoff
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=root/"owner.sqlite";policy=root/"policy.json";plans=root/"plans";plans.mkdir()
+            parent={"id":"p","request":"approved-parent","source":"repo","digest":"a"*64}
+            with sqlite3.connect(db) as conn:
+                conn.execute("CREATE TABLE tasks(id TEXT PRIMARY KEY,request TEXT UNIQUE,instruction TEXT,acceptance TEXT,source TEXT,digest TEXT,status TEXT)")
+                conn.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?)",(parent["id"],parent["request"],"parent","parent",parent["source"],parent["digest"],"completed"))
+            policy.write_text(encode({"p":{"source":"repo","digest":"a"*64}}))
+            scope={"repository":REPO,"parent_request":parent["request"],"parent_scope_sha256":digest(encode(parent).encode()),
+                   "containers":[],"units":[]}
+            owner=OwnerDevelopment(db,policy,plans)
+            path="backend/src/utils/amount.ts"
+            raw=b"export function amount(x: number) { return x; }"
+            candidate=raw.replace(b"return x;",b"return Math.abs(x);")
+            spec=AutonomousTests().spec()
+            inv={path:{"path":path,"size":len(raw),"sha":blob_sha(raw),"type":"blob","mode":"100644"}}
+            signal=audit_signal(path,blob_sha(raw))
+            class Source:
+                def ref(self,branch):return "b"*40
+                def blob(self,sha):return raw
+            class Model:
+                def ask(self,d,role,prompt):
+                    vals={"test-plan":{"requirement":"not valid","cases":[]},"test-plan-retry":spec,"test-review":{"approve":True,"reason":"fixture"},
+                          "author":{"edits":[{"old":"return x;","new":"return Math.abs(x);"}]},"review":{"approve":True,"reason":"fixture"}}
+                    v=vals[role]
+                    seal(d/(role+".response.json"),{"choices":[{"finish_reason":"stop","message":{"content":encode(v)}}]})
+                    return v
+            def test(d,code,tests,sp):
+                return {"hashes":{"A":digest(code),"B":digest(tests)},"surface":["amount"],
+                        "checks":{"negative":code==candidate,"zero":True,"positive":True}}
+            ctx=SimpleNamespace(owner=owner,scope=scope,source=Source(),head="b"*40,inventory=inv,
+                guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=test)
+            job=root/"audit";job.mkdir()
+            plan=prepare(ctx,job,signal,audit_requirement(signal),inv)
+            self.assertTrue((job/"plan-test-1/rejected.json").exists())
+            self.assertNotIn(signal["request"],queue_rows(db))
+            with self.assertRaises(ValueError):admit_audit(ctx,signal,job,{**plan,"test_sha256":"0"*64})
+            self.assertNotIn(signal["request"],queue_rows(db))
+            self.assertTrue(admit_audit(ctx,signal,job,plan))
+            self.assertFalse(admit_audit(ctx,signal,job,plan))
+            self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
+            self.assertEqual(owner.review_artifact(signal["request"],path),candidate)
