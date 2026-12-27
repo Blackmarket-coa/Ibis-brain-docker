@@ -256,6 +256,59 @@ class DiagnosticHarnessTests(unittest.TestCase):
             harness_for_plan({"harness_sha256":"0"*64},current,legacy)
 
 
+class InteractionHarnessTests(unittest.TestCase):
+    def test_actual_synthetic_dependency_execution(self):
+        import subprocess
+        subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_interactions_runtime.mjs"))],
+                       check=True,timeout=20)
+
+    def test_factory_and_fetch_contract(self):
+        from copy import deepcopy
+        spec=AutonomousTests().spec()
+        row=spec["cases"][0]
+        row["mocks"]={"logger":{"createLogger":{"return_object":{"warn":{"return":None},"level":{"value":"info"}}}}}
+        row["globals"]={"fetch":[{"url":"https://fixture.invalid/data","status":200,"body":{"ok":True}}]}
+        row["expected"]={"call":{"module":"logger","member":"createLogger.warn","count":1,"args":["fixture"]}}
+        validate_tests(spec)
+        fetch=deepcopy(spec)
+        fetch["cases"][0]["expected"]={"call":{"module":"global.fetch","member":"request","count":1,
+                                               "args":["GET","https://fixture.invalid/data"]}}
+        validate_tests(fetch)
+        for bad in (
+            {"url":"https://example.com/data","status":200,"body":{}},
+            {"url":"https://fixture.invalid@evil.com/data","status":200,"body":{}},
+            {"url":"https://fixture.invalid/data#fragment","status":200,"body":{}},
+            {"url":"https://fixture.invalid/data","status":700,"body":{}},
+            {"url":"https://fixture.invalid/data","status":200,"body":{},"text":"ambiguous"},
+            {"url":"https://fixture.invalid/data","status":200,"text":"x"*4097},
+            {"url":"https://fixture.invalid/data","throws":"CustomError"}
+        ):
+            broken=deepcopy(spec)
+            broken["cases"][0]["globals"]["fetch"]=[bad]
+            with self.assertRaises(ValueError):validate_tests(broken)
+        broken=deepcopy(spec)
+        broken["cases"][0]["globals"]["fetch"]*=2
+        with self.assertRaises(ValueError):validate_tests(broken)
+        broken=deepcopy(spec)
+        broken["cases"][0]["mocks"]["logger"]["createLogger"]["return_object"]["warn"]={"return_object":{"extra":{"return":None}}}
+        with self.assertRaises(ValueError):validate_tests(broken)
+        broken=deepcopy(spec)
+        broken["cases"][0]["expected"]["call"]["member"]="createLogger.level"
+        with self.assertRaises(ValueError):validate_tests(broken)
+
+    def test_previous_two_harnesses_remain_pinned(self):
+        from run_autonomous_development import harness_for_plan
+        root=Path(__file__).parent
+        v1=(root/"autonomous_test.mjs").read_bytes()
+        v2=(root/"autonomous_test_diagnostics.mjs").read_bytes()
+        v3=(root/"autonomous_test_interactions.mjs").read_bytes()
+        self.assertEqual(len({digest(v1),digest(v2),digest(v3)}),3)
+        self.assertEqual(harness_for_plan(None,v3,v2,v1),v3)
+        for harness in (v1,v2,v3):
+            self.assertEqual(harness_for_plan({"harness_sha256":digest(harness)},v3,v2,v1),harness)
+        with self.assertRaises(ValueError):harness_for_plan({"harness_sha256":"0"*64},v3,v2,v1)
+
+
 class FlowTests(unittest.TestCase):
     def test_two_new_work_items_and_durable_owner_handoff(self):
         import sqlite3
