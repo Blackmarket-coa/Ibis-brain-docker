@@ -178,13 +178,37 @@ def apply_edits(original, submission):
 
 
 def test_receipt(result, raw, spec_bytes, spec):
-    require(type(result) is dict and set(result) == {"hashes", "surface", "checks"}
+    require(type(result) is dict and set(result) in ({"hashes", "surface", "checks"},
+            {"hashes", "surface", "checks", "diagnostics"})
             and result["hashes"] == {"A":digest(raw), "B":digest(spec_bytes)}
             and type(result["surface"]) is list and len(result["surface"]) <= 200
             and all(type(n) is str for n in result["surface"])
             and type(result["checks"]) is dict
             and set(result["checks"]) == {r["id"] for r in spec["cases"]}
             and all(type(v) is bool for v in result["checks"].values()), "bound test receipt required")
+    # Legacy sealed receipts remain verifiable. New diagnostic receipts have
+    # exactly one bounded observation per case, independent of grading.
+    if "diagnostics" in result:
+        diagnostics=result["diagnostics"]
+        require(type(diagnostics) is dict and set(diagnostics)==set(result["checks"]),
+                "diagnostic case binding")
+        for entry in diagnostics.values():
+            require(type(entry) is dict and set(entry)=={"outcome","preview_json","preview_omitted",
+                    "call_count","matching_call_count"}, "bounded diagnostic shape")
+            outcome,preview,omitted=entry["outcome"],entry["preview_json"],entry["preview_omitted"]
+            require(outcome in ("return","throws","undefined","projection","projection_missing","text","missing_export")
+                    and type(omitted) is bool, "diagnostic outcome")
+            if outcome in ("undefined","projection_missing","missing_export"):
+                require(preview is None and not omitted,"diagnostic no-value outcome")
+            elif omitted:
+                require(preview is None,"oversized diagnostic omitted")
+            else:
+                require(type(preview) is str and 0<len(preview)<=384,"bounded diagnostic preview")
+                encode(strict_json(preview))
+            count,matching=entry["call_count"],entry["matching_call_count"]
+            require((count is None and matching is None) or
+                    (type(count) is int and type(matching) is int and 0<=matching<=count<=200),
+                    "bounded diagnostic call counts")
     return result
 
 

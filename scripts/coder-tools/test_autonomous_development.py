@@ -208,6 +208,54 @@ class TestPlanFeedbackTests(unittest.TestCase):
         self.exercise(bad,AutonomousTests().spec())
 
 
+class DiagnosticHarnessTests(unittest.TestCase):
+    def test_actual_diagnostics_without_altering_grading(self):
+        import subprocess
+        subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_diagnostics_runtime.mjs"))],
+                       check=True,timeout=20)
+
+    def test_legacy_and_bounded_diagnostic_receipts(self):
+        spec=AutonomousTests().spec();raw=b"source";tests=encode(spec).encode()
+        base={"hashes":{"A":digest(raw),"B":digest(tests)},"surface":["amount"],
+              "checks":{"negative":False,"zero":True,"positive":True}}
+        self.assertEqual(test_receipt(base,raw,tests,spec),base)
+        diagnostic={"outcome":"return","preview_json":"0","preview_omitted":False,
+                    "call_count":None,"matching_call_count":None}
+        good={**base,"diagnostics":{k:dict(diagnostic) for k in base["checks"]}}
+        self.assertEqual(test_receipt(good,raw,tests,spec),good)
+        red_green_baseline(good,spec)
+        for invalid in (
+            {**diagnostic,"preview_json":"x"*385},
+            {**diagnostic,"preview_json":"not JSON"},
+            {**diagnostic,"preview_omitted":True},
+            {**diagnostic,"call_count":1,"matching_call_count":2},
+            {**diagnostic,"outcome":"unknown"},
+            {**diagnostic,"outcome":"undefined"},
+            {**diagnostic,"raw_trace":[]}
+        ):
+            wrong={**good,"diagnostics":{**good["diagnostics"],"negative":invalid}}
+            with self.assertRaises((ValueError,RuntimeError)):
+                test_receipt(wrong,raw,tests,spec)
+        wrong={**good,"diagnostics":{"negative":diagnostic}}
+        with self.assertRaises(ValueError):test_receipt(wrong,raw,tests,spec)
+        # Diagnostic success never overrides a failed preservation check.
+        broken={**good,"checks":{**good["checks"],"zero":False}}
+        test_receipt(broken,raw,tests,spec)
+        with self.assertRaises(ValueError):red_green_baseline(broken,spec)
+
+    def test_frozen_legacy_harness_identity_is_retained(self):
+        from run_autonomous_development import harness_for_plan
+        root=Path(__file__).parent
+        legacy=(root/"autonomous_test.mjs").read_bytes()
+        current=(root/"autonomous_test_diagnostics.mjs").read_bytes()
+        self.assertNotEqual(digest(legacy),digest(current))
+        self.assertEqual(harness_for_plan(None,current,legacy),current)
+        self.assertEqual(harness_for_plan({"harness_sha256":digest(legacy)},current,legacy),legacy)
+        self.assertEqual(harness_for_plan({"harness_sha256":digest(current)},current,legacy),current)
+        with self.assertRaisesRegex(ValueError,"unknown frozen harness"):
+            harness_for_plan({"harness_sha256":"0"*64},current,legacy)
+
+
 class FlowTests(unittest.TestCase):
     def test_two_new_work_items_and_durable_owner_handoff(self):
         import sqlite3
