@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from run_discovered_fbm import discovery_scope, private_dir
 from run_staged_fbm import PublicSource, IMAGE, MODEL_PINS, frozen
-from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path,
+from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path, eligible_path,
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
 from development_agent.autonomous_schemas import response_format
 from development_agent.source_reads import CachedSource, SourceCooldown, ReadThrottled
@@ -258,6 +258,10 @@ def contract_context_for_plan(root,plan,inventory):
     return evidence
 
 
+class TestPlanDeferred(ValueError):
+    """A model declined a defensible test plan; not proof source is defect-free."""
+
+
 def prepare(ctx, root, signal, requirement, inventory):
     request=signal["request"];audit=signal["kind"]=="source-audit"
     def check():
@@ -268,6 +272,7 @@ def prepare(ctx, root, signal, requirement, inventory):
     cache=getattr(ctx,"source_cache",None);contracts=[];contract_pin=None
     if audit:
         selected=signal["evidence"]["path"]
+        require(eligible_path(selected),"source outside current worker scope")
         require(inventory[selected]["sha"]==signal["evidence"]["blob"],"audit source moved")
         paths={selected:inventory[selected]}
         raw=source_bytes(ctx.source,paths[selected],cache)
@@ -373,7 +378,7 @@ def prepare(ctx, root, signal, requirement, inventory):
         deferral=set(proposed)=={"unsupported"}
         if deferral and type(proposed["unsupported"]) is str and 0<len(proposed["unsupported"])<=1000:
             # A supported, explicit deferral is a terminal outcome, not a failed plan to retry.
-            raise ValueError("test engineer deferred: "+proposed["unsupported"])
+            raise TestPlanDeferred("test engineer deferred: "+proposed["unsupported"])
         d=root/("plan-test-"+str(n));private_dir(d)
         try:
             require(not deferral,"unsupported reason: provide one nonempty string of at most 1000 characters")
@@ -425,6 +430,7 @@ def admit_audit(ctx,signal,root,plan):
     # Bind the pinned source, actual red/preservation outcome and test review
     # before creating an ordinary initially-paused discovery.
     request=signal["request"]
+    require(eligible_path(plan["path"]),"source outside current worker scope")
     require(signal["kind"]=="source-audit" and ctx.source.ref("main")==ctx.head,"audit head changed")
     raw=read(root/"baseline.ts");tests=read(root/"tests.json")
     spec=load(root/"tests.json");spec.pop("path")
@@ -447,6 +453,9 @@ def admit_audit(ctx,signal,root,plan):
 
 
 def handoff(ctx,root,signal,plan):
+    # Revalidate scope even for plans sealed before a scope filter update.
+    # Never reopen or rebind excluded historical admissions.
+    require(eligible_path(plan["path"]),"source outside current worker scope")
     request=signal["request"];raw=read(root/"baseline.ts");tests=read(root/"tests.json")
     spec=load(root/"tests.json");spec.pop("path")
     validate_tests(spec);red_green_baseline(test_receipt(plan["baseline"],raw,tests,spec),spec)
@@ -624,10 +633,13 @@ def main():
         # reconciled with its original immutable harness, never rebound here.
         def result_root(request):
             return state/(request+"-"+head+"-bf1")
-        def summary(root,request,status,reason,elapsed,created=False):
+        def summary(root,request,status,reason,elapsed,created=False,signal=None):
             data={"request":request,"base_commit":head,"state":status,"reason":reason,
                   "verified_repairs":int(status=="awaiting_review"),"inclusive_seconds":elapsed,
                   "audit_task_created":created,
+                  "discovery_kind":signal["kind"] if signal else None,
+                  "audit_source_path":signal["evidence"]["path"] if signal and signal["kind"]=="source-audit" else None,
+                  "contract_evidence_files":sum((root/("contract-test-"+str(i)+".txt")).is_file() for i in range(CONTRACT_LIMIT)),
                   "scope":"single existing source module; model-authored JSON tests, patch, separate same-model review; no full suite",
                   "github_writes":False,"deployment_authorized":False}
             seal(root/"summary.json",data);print(encode(data),flush=True)
@@ -647,7 +659,7 @@ def main():
                 signal=audits[0];request=signal["request"]
                 resolved[request]=(signal,audit_requirement(signal))
                 work.append((4,request,signal,result_root(request)))
-            verified=created_count=0
+            verified=created_count=deferred_count=audit_count=audit_deferred=0
             for _,request,row,root in work:
                 guard.check();private_dir(root)
                 if not (root/"started.json").exists():seal(root/"started.json",{"epoch":time.time()})
@@ -657,9 +669,10 @@ def main():
                     marker=load(deferred)
                     require(marker["request"]==request and marker["base_commit"]==head,"source deferral binding")
                     if resumable_source_defer(root):model.resume_navigation=root
-                created=False
+                created=False;signal=None
                 try:
                     signal,requirement=resolved.get(request) or signal_data(row,api,source,inventory)
+                    if signal["kind"]=="source-audit":audit_count+=1
                     category=issue_triage(requirement) if signal["kind"]=="issue" else None
                     if category:
                         status=category;reason="scope triage; no code or owner setting changed";triaged+=1
@@ -678,14 +691,18 @@ def main():
                             "retry_after_epoch":exc.until,"status":exc.status})
                     else:
                         summary(root,request,"blocked","source throttled during non-resumable preparation; evidence preserved",
-                                max(0,time.time()-load(root/"started.json")["epoch"]),created)
+                                max(0,time.time()-load(root/"started.json")["epoch"]),created,signal)
                     source_defer_event(exc,request);break
+                except TestPlanDeferred as exc:
+                    guard.check()
+                    status="test_plan_deferred";reason=str(exc)[:400];deferred_count+=1
+                    if signal and signal["kind"]=="source-audit":audit_deferred+=1
                 except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
                     # No reset or automatic admission for an unsupported or failed task.
                     guard.check()
                     status="blocked";reason=type(exc).__name__+": "+str(exc)[:400]
                 elapsed=max(0,time.time()-load(root/"started.json")["epoch"])
-                data=summary(root,request,status,reason,elapsed,created)
+                data=summary(root,request,status,reason,elapsed,created,signal)
                 verified+=data["verified_repairs"];created_count+=int(created)
         except ReadThrottled as exc:
             source_defer_event(exc);return
@@ -693,6 +710,8 @@ def main():
         guard.check()
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
+            "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "test_plan_deferrals":deferred_count,"source_audit_deferrals":audit_deferred,
             "source_audit_tasks_created":created_count,"triaged_without_inference":triaged,
             "inclusive_seconds":secs,"verified_repairs_per_hour":verified*3600/secs if secs else None,
             "unresolved_other_admissions":sum(r["admitted"] and r["status"]=="queued"
