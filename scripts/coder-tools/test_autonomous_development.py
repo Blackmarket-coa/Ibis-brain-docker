@@ -78,6 +78,7 @@ class AutonomousTests(unittest.TestCase):
         self.assertFalse(review_ok(object_response(response('{"approve":false,"reason":"scope"}'))))
         for raw in (response('{"approve":true}',"length"),response('{"x":1,"x":2}'),response('prose {"x":1}')):
             with self.assertRaises((ValueError,RuntimeError)):object_response(raw)
+
     def test_plan_identity(self):
         item="Correct amount";raw=("- [ ] "+item+"\n").encode();h=digest(item.encode())
         path="FEATURE_BUILD_PLAN.md"
@@ -88,6 +89,62 @@ class AutonomousTests(unittest.TestCase):
         self.assertEqual(signal["request"],s["request"]);self.assertEqual(req,item)
         with self.assertRaises((ValueError,RuntimeError)):
             signal_data({**s,"request":"changed"},None,Source(),{path:{"sha":blob_sha(raw)}})
+
+
+class DependencyContractTests(unittest.TestCase):
+    def test_exact_manifest_versions_and_qualified_names(self):
+        from development_agent.dependency_contracts import declaration_requests
+        source=b'import { HttpTypes as HT } from "@medusajs/types"\nimport {Other} from "./local"\nexport const f=(x: HT.AdminPromotion)=>x.status'
+        manifest=encode({"dependencies":{"@medusajs/types":"2.14.2"}}).encode()
+        self.assertEqual(declaration_requests(source,manifest),[
+            {"package":"@medusajs/types","version":"2.14.2","symbols":["AdminPromotion"]}])
+        for v in ("^2.14.2","latest","workspace:*","https://example.invalid/types.tgz"):
+            self.assertEqual(declaration_requests(source,encode({"dependencies":{"@medusajs/types":v}}).encode()),[])
+
+    def test_reader_is_static_bounded_and_version_checked(self):
+        import subprocess
+        from development_agent.dependency_contracts import declaration_requests,validate_receipt
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);dep=root/"image";package=dep/"node_modules/@ibis-fixture/contracts";package.mkdir(parents=True)
+            (package/"package.json").write_text(encode({"name":"@ibis-fixture/contracts","version":"1.2.3","main":"danger.js"}))
+            (package/"danger.js").write_text('throw Error("Dependency must not execute")')
+            (package/"promotion.d.ts").write_text("export interface AdminPromotion extends BasePromotion {}\n")
+            (package/"base-promotion.d.ts").write_text("export interface BasePromotion { status?: string; }\n")
+            outside=root/"outside.d.ts";outside.write_text("export interface Missing { private: true; }")
+            (package/"outside.d.ts").symlink_to(outside)
+            source=b'import { HttpTypes } from "@ibis-fixture/contracts"; export type P=HttpTypes.AdminPromotion; export type M=HttpTypes.Missing;'
+            for version,expected in (("1.2.3",["AdminPromotion","BasePromotion"]),("1.2.4",[])):
+                manifest=encode({"dependencies":{"@ibis-fixture/contracts":version}}).encode()
+                requests=declaration_requests(source,manifest);a=encode(requests).encode()
+                (root/"A.txt").write_bytes(a);(root/"B.txt").write_bytes(manifest)
+                (root/"request.json").write_text(encode({"A":digest(a),"B":digest(manifest)}))
+                output=subprocess.check_output(["node",str(Path(__file__).with_name("dependency_contract_reader.mjs")),str(root),str(dep)],timeout=20,text=True)
+                receipt=json.loads(output.removeprefix("IBIS_CHECK="))
+                self.assertEqual([r["symbol"] for r in validate_receipt(receipt,requests,manifest)],expected)
+                if expected:
+                    self.assertEqual(receipt["excerpts"][1]["related_to"],"AdminPromotion")
+                    receipt["excerpts"][1]["related_to"]="Unrequested"
+                    with self.assertRaises(ValueError):validate_receipt(receipt,requests,manifest)
+
+    def test_frozen_declaration_context_cannot_be_rebound(self):
+        from types import SimpleNamespace
+        from run_autonomous_development import collect_dependency_context,dependency_context_for_plan
+        source=b'import { Contract } from "@ibis-fixture/types"; export const f=(x:Contract)=>x.status;'
+        manifest=encode({"dependencies":{"@ibis-fixture/types":"1.2.3"}}).encode()
+        path="backend/src/utils/contract.ts";manifest_path="backend/package.json"
+        inv={manifest_path:{"type":"blob","mode":"100644","size":len(manifest),"sha":blob_sha(manifest)}}
+        evidence={"package":"@ibis-fixture/types","version":"1.2.3","symbol":"Contract","path":"dist/index.d.ts","excerpt":"export interface Contract { status?: string }"}
+        def reader(d,harness,snapshot):
+            return {"hashes":{k:digest(v) for k,v in snapshot.items()},"excerpts":[evidence]}
+        ctx=SimpleNamespace(head="a"*40,source=SimpleNamespace(blob=lambda sha:manifest),guard=SimpleNamespace(check=lambda:None),dependency_reader=reader)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            excerpts,pin=collect_dependency_context(ctx,root,path,source,inv,lambda:None)
+            self.assertEqual(excerpts,[evidence]);plan={"base_commit":ctx.head,"path":path,"dependency_context_sha256":pin}
+            self.assertEqual(dependency_context_for_plan(root,plan,inv,source),[evidence])
+            self.assertEqual(dependency_context_for_plan(root,{"path":path},inv,source),[])
+            (root/"dependency-reader/package-manifest.txt").write_bytes(b"{}")
+            with self.assertRaises(ValueError):dependency_context_for_plan(root,plan,inv,source)
 
 
 class ModelTransportTests(unittest.TestCase):
@@ -726,20 +783,23 @@ class NavigationTests(unittest.TestCase):
                    "containers":[],"units":[]}
             owner=OwnerDevelopment(db,policy,plans)
             path="backend/src/utils/amount.ts"
-            raw=b"export function amount(x: number) { return x; }"
+            raw=b'import type { Amount } from "@ibis-fixture/types"; export function amount(x: Amount) { return x; }'
             candidate=raw.replace(b"return x;",b"return Math.abs(x);")
             spec=AutonomousTests().spec()
             inv={path:{"path":path,"size":len(raw),"sha":blob_sha(raw),"type":"blob","mode":"100644"}}
             test_path="backend/src/utils/amount.test.ts"
             contract=b'import {amount} from "./amount"; it("preserves positive inputs",()=>expect(amount(3)).toBe(3))'
             inv[test_path]={"path":test_path,"size":len(contract),"sha":blob_sha(contract),"type":"blob","mode":"100644"}
+            manifest=encode({"dependencies":{"@ibis-fixture/types":"1.2.3"}}).encode()
+            inv["backend/package.json"]={"path":"backend/package.json","size":len(manifest),"sha":blob_sha(manifest),"type":"blob","mode":"100644"}
             signal=audit_signal(path,blob_sha(raw))
             class Source:
                 def ref(self,branch):return "b"*40
-                def blob(self,sha):return {blob_sha(raw):raw,blob_sha(contract):contract}[sha]
+                def blob(self,sha):return {blob_sha(raw):raw,blob_sha(contract):contract,blob_sha(manifest):manifest}[sha]
             class Model:
                 def ask(self,d,role,prompt):
                     assert test_path in prompt and "preserves positive inputs" in prompt
+                    assert "export type Amount = number" in prompt
                     vals={"test-plan":{"requirement":"not valid","cases":[]},"test-plan-retry":spec,"test-review":{"approve":True,"reason":"fixture"},
                           "author":{"edits":[{"old":"return x;","new":"return Math.abs(x);"}]},"review":{"approve":True,"reason":"fixture"}}
                     v=vals[role]
@@ -748,11 +808,15 @@ class NavigationTests(unittest.TestCase):
             def test(d,code,tests,sp):
                 return {"hashes":{"A":digest(code),"B":digest(tests)},"surface":["amount"],
                         "checks":{"negative":code==candidate,"zero":True,"positive":True}}
+            def reader(d,harness,snapshot):
+                return {"hashes":{k:digest(v) for k,v in snapshot.items()},"excerpts":[{"package":"@ibis-fixture/types",
+                    "version":"1.2.3","symbol":"Amount","path":"index.d.ts","excerpt":"export type Amount = number"}]}
             ctx=SimpleNamespace(owner=owner,scope=scope,source=Source(),head="b"*40,inventory=inv,
-                guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=test)
+                guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=test,dependency_reader=reader)
             job=root/"audit";job.mkdir()
             plan=prepare(ctx,job,signal,audit_requirement(signal),inv)
             self.assertEqual(plan["contract_context_sha256"],digest((job/"contract-context.json").read_bytes()))
+            self.assertEqual(plan["dependency_context_sha256"],digest((job/"dependency-context.json").read_bytes()))
             self.assertTrue((job/"plan-test-1/rejected.json").exists())
             self.assertNotIn(signal["request"],queue_rows(db))
             with self.assertRaises(ValueError):admit_audit(ctx,signal,job,{**plan,"test_sha256":"0"*64})
