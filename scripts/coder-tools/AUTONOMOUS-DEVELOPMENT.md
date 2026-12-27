@@ -131,3 +131,29 @@ Watch the existing journal for `plan_decomposition_attempts`,
 dependency, scope, and interrupted-response controls using inert fixtures,
 not live Qwen4 outputs. This capability is not a verified repair.
 
+
+## Fixed clock fixture
+
+A new test may specify `"globals":{"clock":{"now_ms":1767225600000}}`.
+The value is an integer Unix epoch millisecond within the native JavaScript
+Date range. Each case gets its own fixed instant, established before source
+module initialization. The fixture covers `Date.now()`, no-argument
+`new Date()`, and `Date()` (including the browser fixture's `window.Date`).
+Explicit date arguments, Date.parse, Date.UTC, instance methods and
+subclass construction retain native behavior. The existing disposable Node
+test image sets UTC. This is not a timer or scheduling simulator: no time
+advancement, real waits, performance clock or new host APIs are introduced.
+A source that needs these unsupported facilities must still defer.
+
+New tests use `autonomous_test_clock.mjs`; all four previous trusted harness
+files remain unchanged for evidence hash matching, not re-binding. Old
+deferred audit attempts stay intact; no previously tested source is reopened
+merely to force a repair. This capability was motivated by the real
+`validate-rental-dates.ts` audit deferral, not by a manually authored repair
+for that module. Local regression tests distinguish a synthetic exact-boundary
+failure from passing controls with different fixed instants. A genuine
+date-dependent repair is not verified until live red/preservation,
+authorship, review and owner settlement have passed.
+
+The read-only queue snapshot also explicitly closes its SQLite connection
+after success or failure; no schema, queue status or owner authority changes.

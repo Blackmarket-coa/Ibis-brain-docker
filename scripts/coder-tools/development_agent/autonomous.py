@@ -181,7 +181,7 @@ def validate_tests(spec):
                         "value, return or throws descriptor (throws: Error/TypeError/RangeError), "
                         "or return_object with one level of literal members; sequence/by_args allow 1-8 literal outcomes")
         globals_=row.get("globals",{})
-        require(type(globals_) is dict and set(globals_)<={"browser","storage","fetch"} and
+        require(type(globals_) is dict and set(globals_)<={"browser","storage","fetch","clock"} and
                 type(globals_.get("browser",False)) is bool,"literal browser fixture")
         if "storage" in globals_:
             st=globals_["storage"]
@@ -191,6 +191,11 @@ def validate_tests(spec):
                     and type(st["deny"]) is list and len(st["deny"])<=3
                     and all(x in ("get","set","remove") for x in st["deny"]),"bounded storage fixture")
         if "fetch" in globals_:require(fetch_fixtures(globals_["fetch"]),"bounded synthetic fetch fixture")
+        if "clock" in globals_:
+            clock=globals_["clock"]
+            require(type(clock) is dict and set(clock)=={"now_ms"} and
+                    type(clock["now_ms"]) is int and abs(clock["now_ms"])<=8640000000000000,
+                    "bounded fixed clock fixture: now_ms must be an integer epoch millisecond within the Date range")
         key = encode([row["export"], row["args"], mocks,globals_])
         if key in distinct:
             raise ValueError(f"duplicate test invocation: case {case_id} matches {distinct[key]}; "

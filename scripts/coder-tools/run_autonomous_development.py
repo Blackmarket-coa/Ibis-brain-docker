@@ -430,7 +430,7 @@ def prepare(ctx, root, signal, requirement, inventory):
             "defect or a narrow local feature in this discovery. Testable scope: exported functions/components "
             "taking JSON arguments, literal mocked imports (including one-level factory-returned methods, "
             "argument-specific and sequential responses and ordered call observations), "
-            "JSX result projections, localStorage or synthetic GET fixtures. "
+            "JSX result projections, localStorage, synthetic GET and fixed Date clock fixtures. "
             "JSON arguments cannot contain callable methods, request/response objects or injected service resolvers. "
             "Do not select code that requires these unsupported interfaces to exercise the behavior. "
             "No security, payment, identity, permissions or production changes. "
@@ -492,6 +492,11 @@ def prepare(ctx, root, signal, requirement, inventory):
        'Use status and body (JSON) or text (string), or {"url":"https://fixture.invalid/path","throws":"TypeError"}. '
        "The response supports status, ok, text() and json(); AbortSignal.timeout construction is simulated without timers. "
        'Call observation uses module "global.fetch", member "request", args ["GET","https://fixture.invalid/path"]. '
+       'Optional "globals":{"clock":{"now_ms":1767225600000}} fixes Date.now(), new Date() and Date() in that case, '
+       "including module initialization. The literal must be an integer Unix epoch millisecond in the JS Date range. "
+       "Explicit Date arguments, parse and UTC remain native. The container timezone is UTC; no timers, advancement, "
+       "performance clock or real time waits are simulated. For current-time-dependent behavior use a fixed clock "
+       "and explicit meaningful before/equal/after boundary cases; do not use a clock fixture to invent a defect. "
        "Each case is a fresh module context with one invocation; do not assert cross-invocation caching/state/timing behavior. "
        'For a missing feature export only, use "new_export":true on red cases; '
        "preservation tests must call existing exports. No behavior outside the pinned file. "
@@ -858,7 +863,8 @@ def main():
         legacy_harness=(HERE/"autonomous_test.mjs").read_bytes()
         diagnostic_harness=(HERE/"autonomous_test_diagnostics.mjs").read_bytes()
         interaction_harness=(HERE/"autonomous_test_interactions.mjs").read_bytes()
-        harness=(HERE/"autonomous_test_responses.mjs").read_bytes()
+        response_harness=(HERE/"autonomous_test_responses.mjs").read_bytes()
+        harness=(HERE/"autonomous_test_clock.mjs").read_bytes()
         model=LocalModel(guard,state)
         def test(root,raw,test_bytes,spec):
             selected_harness=ctx.harness
@@ -942,7 +948,7 @@ def main():
                         status=category;reason="scope triage; no code or owner setting changed";triaged+=1
                     else:
                         plan=load(root/"plan.json") if (root/"plan.json").exists() else None
-                        ctx.harness=harness_for_plan(plan,harness,interaction_harness,diagnostic_harness,legacy_harness)
+                        ctx.harness=harness_for_plan(plan,harness,response_harness,interaction_harness,diagnostic_harness,legacy_harness)
                         if plan is None:plan=prepare(ctx,root,signal,requirement,inventory)
                         require(plan["requirement"]==requirement,"discovery text changed since plan")
                         if signal["kind"]=="source-audit" and request not in queue_rows(owner.database):
