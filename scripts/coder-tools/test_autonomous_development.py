@@ -152,7 +152,7 @@ class PlanStructureTests(unittest.TestCase):
         expected=case["properties"]["expected"]["anyOf"]
         self.assertEqual({frozenset(b["required"]) for b in expected},
                          {frozenset(k) for k in (("return",),("throws",),("undefined",),
-                         ("at","equals"),("textIncludes",),("textExcludes",),("call",))})
+                         ("at","equals"),("textIncludes",),("textExcludes",),("call",),("call_sequence",))})
         self.assertTrue(all(not b["additionalProperties"] for b in expected))
         self.assertEqual(response_format("navigate"),{"type":"json_object"})
 
@@ -387,6 +387,42 @@ class InteractionHarnessTests(unittest.TestCase):
         for harness in (v1,v2,v3):
             self.assertEqual(harness_for_plan({"harness_sha256":digest(harness)},v3,v2,v1),harness)
         with self.assertRaises(ValueError):harness_for_plan({"harness_sha256":"0"*64},v3,v2,v1)
+
+
+class ResponseHarnessTests(unittest.TestCase):
+    def test_native_response_routing_and_call_sequence(self):
+        import subprocess
+        subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_responses_runtime.mjs"))],
+                       check=True,timeout=20)
+
+    def test_response_fixture_validation_and_ordered_assertion(self):
+        from copy import deepcopy
+        spec=AutonomousTests().spec()
+        row=spec["cases"][0]
+        row["mocks"]={"./client":{"read":{"by_args":[{"args":[1],"return":2},{"args":[2],"throws":"TypeError"}]}}}
+        row["expected"]={"call_sequence":{"module":"./client","member":"read","args":[[1],[2]]}}
+        validate_tests(spec)
+        seq=deepcopy(spec)
+        seq["cases"][0]["mocks"]["./client"]["read"]={"sequence":[{"throws":"Error"},{"return":3}]}
+        validate_tests(seq)
+        for descriptor in ({"sequence":[]},{"sequence":[{"value":0}]},{"sequence":[{"return":0}]*9},
+                           {"sequence":[{"throws":"SyntaxError"}]},{"by_args":[{"args":[1],"return":2},{"args":[1],"return":3}]},
+                           {"by_args":[{"args":1,"return":0}]},{"by_args":[{"args":[],"return":1,"throws":"Error"}]}):
+            bad=deepcopy(spec);bad["cases"][0]["mocks"]["./client"]["read"]=descriptor
+            with self.assertRaises(ValueError):validate_tests(bad)
+        for args in ([1,2],[[1]]*21):
+            bad=deepcopy(spec);bad["cases"][0]["expected"]["call_sequence"]["args"]=args
+            with self.assertRaises(ValueError):validate_tests(bad)
+        bad=deepcopy(spec);bad["cases"][0]["expected"]["call_sequence"]["member"]="absent"
+        with self.assertRaises(ValueError):validate_tests(bad)
+
+    def test_all_prior_harness_versions_remain_pinned(self):
+        from run_autonomous_development import harness_for_plan
+        root=Path(__file__).parent
+        versions=[(root/name).read_bytes() for name in ("autonomous_test_responses.mjs",
+                  "autonomous_test_interactions.mjs","autonomous_test_diagnostics.mjs","autonomous_test.mjs")]
+        self.assertEqual(len({digest(x) for x in versions}),4)
+        for h in versions:self.assertEqual(harness_for_plan({"harness_sha256":digest(h)},*versions),h)
 
 
 class FlowTests(unittest.TestCase):

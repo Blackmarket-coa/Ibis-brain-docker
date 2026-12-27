@@ -240,7 +240,8 @@ def prepare(ctx, root, signal, requirement, inventory):
              for i,p in enumerate(inspect)]})
         selection=ctx.model.ask(root,"select", "Choose ONE inspected file for a reproducible "
             "defect or a narrow local feature in this discovery. Testable scope: exported functions/components "
-            "taking JSON arguments, literal mocked imports (including one-level factory-returned methods), "
+            "taking JSON arguments, literal mocked imports (including one-level factory-returned methods, "
+            "argument-specific and sequential responses and ordered call observations), "
             "JSX result projections, localStorage or synthetic GET fixtures. "
             "JSON arguments cannot contain callable methods, request/response objects or injected service resolvers. "
             "Do not select code that requires these unsupported interfaces to exercise the behavior. "
@@ -284,6 +285,12 @@ def prepare(ctx, root, signal, requirement, inventory):
        'Objects under value or return are literal JSON data, not recursively interpreted as fixture descriptors. '
        'Call assertion module/member must bind a callable fixture in that same case, not an unqualified method of a returned object. '
        'Use return_object only if the actual source invokes that fixture as a factory. '
+       'For repeated dependency calls, a callable member can use exactly one of these descriptors: '
+       '{"sequence":[{"throws":"TypeError"},{"return":{"ok":true}}]} (1-8 successive outcomes; exhaustion fails), or '
+       '{"by_args":[{"args":["a"],"return":1},{"args":["b"],"return":2}]} (1-8 unique exact JSON argument arrays; unmatched calls fail). '
+       'Both also work on named return_object methods; use source-supported arguments and responses. '
+       'To assert all calls to a bound member in order, use {"call_sequence":{"module":"./client","member":"read","args":[["a"],["b"]]}}; '
+       'each inner array is one invocation; no count property. This is still ONE invocation of the tested export. '
        'JSON arguments cannot contain callable methods, dependency injection resolvers or framework request/response objects. '
        'If those are needed for the behavior, defer rather than inventing an import or fixture. '
        "Use only runtime imports as written in the pinned source and named accessed exports; if unsupported, defer. "
@@ -497,7 +504,8 @@ def main():
         inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
         legacy_harness=(HERE/"autonomous_test.mjs").read_bytes()
         diagnostic_harness=(HERE/"autonomous_test_diagnostics.mjs").read_bytes()
-        harness=(HERE/"autonomous_test_interactions.mjs").read_bytes()
+        interaction_harness=(HERE/"autonomous_test_interactions.mjs").read_bytes()
+        harness=(HERE/"autonomous_test_responses.mjs").read_bytes()
         model=LocalModel(guard,state)
         def test(root,raw,test_bytes,spec):
             selected_harness=ctx.harness
@@ -569,7 +577,7 @@ def main():
                         status=category;reason="scope triage; no code or owner setting changed";triaged+=1
                     else:
                         plan=load(root/"plan.json") if (root/"plan.json").exists() else None
-                        ctx.harness=harness_for_plan(plan,harness,diagnostic_harness,legacy_harness)
+                        ctx.harness=harness_for_plan(plan,harness,interaction_harness,diagnostic_harness,legacy_harness)
                         if plan is None:plan=prepare(ctx,root,signal,requirement,inventory)
                         require(plan["requirement"]==requirement,"discovery text changed since plan")
                         if signal["kind"]=="source-audit" and request not in queue_rows(owner.database):

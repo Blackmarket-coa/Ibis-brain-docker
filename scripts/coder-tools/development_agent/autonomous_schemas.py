@@ -22,6 +22,8 @@ def test_plan_schema():
     arguments={"type":"array","items":{},"maxItems":8}
     call=closed({"module":bounded_string(160),"member":bounded_string(203),
                  "args":arguments,"count":{"type":"integer","minimum":0,"maximum":20}})
+    call_sequence=closed({"module":bounded_string(160),"member":bounded_string(203),
+                          "args":{"type":"array","items":arguments,"maxItems":20}})
     projection={"type":"array","minItems":1,"maxItems":12,
                 "items":{"anyOf":[bounded_string(100),
                            {"type":"integer","minimum":0,"maximum":1000}]}}
@@ -29,7 +31,8 @@ def test_plan_schema():
                        closed({"undefined":{"const":True}}),
                        closed({"at":projection,"equals":{}}),
                        closed({"textIncludes":bounded_string(500)}),
-                       closed({"textExcludes":bounded_string(500)}),closed({"call":call})]}
+                       closed({"textExcludes":bounded_string(500)}),closed({"call":call}),
+                       closed({"call_sequence":call_sequence})]}
     case=closed({"id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,60}$"},
                  "kind":{"type":"string","enum":["red","preserve"]},
                  "export":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_]{0,100}$"},
