@@ -22,6 +22,8 @@ from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_respo
 from development_agent.autonomous_schemas import response_format
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
+from development_agent.local_context import (relative_references, reference_to, eligible_row as context_row,
+    local_excerpt, MAX_LOCAL_SOURCE, MAX_IMPORTS, MAX_CALLERS, MAX_CACHED_SCAN)
 from development_agent.source_reads import CachedSource, SourceCooldown, ReadThrottled
 from development_agent.discovery import PublicGitHub, discover_parent, finding, valid_path, ACCEPTANCE
 from development_agent.work_navigation import (AUDIT_PREFIX, issue_triage, parse_audit, audit_requirement,
@@ -260,6 +262,75 @@ def contract_context_for_plan(root,plan,inventory):
     return evidence
 
 
+def collect_local_context(ctx,root,path,raw,inventory,cache,check):
+    # Preserve a pre-inference context if preparation is resumed after a safe
+    # source cooldown; cache coverage may have changed since it was frozen.
+    manifest_path=root/"local-context.json"
+    if manifest_path.exists():
+        pin=digest(read(manifest_path));plan={"base_commit":ctx.head,"path":path,"local_context_sha256":pin}
+        return local_context_for_plan(root,plan,inventory,raw),pin
+    collected=[];seen={path}
+    for ref in relative_references(path,raw,inventory)[:MAX_IMPORTS]:
+        check();ctx.guard.check()
+        name=ref["path"];row=inventory[name];data=source_bytes(ctx.source,row,cache)
+        require(len(data)==row["size"]<=MAX_LOCAL_SOURCE,"local import size")
+        collected.append(("imports",name,ref,data));seen.add(name)
+    # Reverse lookup does not download guessed files. Only currently pinned
+    # eligible paths whose blobs are already in memory or the durable cache.
+    check();ctx.guard.check()
+    cached_ids=set(cache or {})|set(getattr(ctx.source,"cached_blob_ids",lambda:[])())
+    peek=getattr(ctx.source,"peek_blob",lambda sha:None)
+    prefix=path.split("/",1)[0]+"/src/";directory=path.rsplit("/",1)[0]
+    candidates=[(p,r) for p,r in inventory.items() if p.startswith(prefix) and p not in seen
+                and r.get("sha") in cached_ids and context_row(p,r)]
+    candidates.sort(key=lambda item:(not item[0].startswith(directory+"/"),item[0]))
+    callers=0
+    for name,row in candidates[:MAX_CACHED_SCAN]:
+        data=(cache or {}).get(row["sha"])
+        if data is None:data=peek(row["sha"])
+        if data is None:continue
+        require(len(data)==row["size"] and blob_sha(data)==row["sha"],"local caller identity")
+        ref=reference_to(name,data,path,inventory)
+        if ref is None:continue
+        collected.append(("imported_by",name,ref,data));callers+=1
+        if callers>=MAX_CALLERS:break
+    if not collected:return [],None
+    files=[]
+    for i,(direction,name,ref,data) in enumerate(collected):
+        artifact="local-source-"+str(i)+".txt";frozen(root/artifact,data)
+        files.append({"path":name,"direction":direction,"specifier":ref["specifier"],"blob":inventory[name]["sha"],
+                      "sha256":digest(data),"artifact":artifact,"excerpt":local_excerpt(data,ref)})
+    manifest=encode({"head":ctx.head,"path":path,"source_sha256":digest(raw),"files":files}).encode()
+    frozen(manifest_path,manifest);pin=digest(manifest)
+    plan={"base_commit":ctx.head,"path":path,"local_context_sha256":pin}
+    return local_context_for_plan(root,plan,inventory,raw),pin
+
+
+def local_context_for_plan(root,plan,inventory,raw):
+    if "local_context_sha256" not in plan:return []
+    manifest_path=root/"local-context.json"
+    require(digest(read(manifest_path))==plan["local_context_sha256"],"local context identity")
+    manifest=load(manifest_path);path=plan["path"]
+    require(manifest["head"]==plan["base_commit"] and manifest["path"]==path and
+            manifest["source_sha256"]==digest(raw),"local context scope")
+    files=manifest["files"];require(type(files) is list and 0<len(files)<=MAX_IMPORTS+MAX_CALLERS,"local context count")
+    direct={r["path"]:r for r in relative_references(path,raw,inventory)[:MAX_IMPORTS]}
+    evidence=[];seen={path};counts={"imports":0,"imported_by":0}
+    for i,entry in enumerate(files):
+        name=entry["path"];direction=entry["direction"];artifact="local-source-"+str(i)+".txt"
+        require(direction in counts and name not in seen and entry["artifact"]==artifact
+                and name.split("/",1)[0]==path.split("/",1)[0] and context_row(name,inventory.get(name,{})),"local context path")
+        row=inventory[name];data=read(root/artifact,MAX_LOCAL_SOURCE)
+        require(len(data)==row["size"] and blob_sha(data)==entry["blob"]==row["sha"] and digest(data)==entry["sha256"],"local context blob")
+        ref=direct.get(name) if direction=="imports" else reference_to(name,data,path,inventory)
+        require(ref is not None and ref["specifier"]==entry["specifier"],"local context reference")
+        excerpt=local_excerpt(data,ref);require(excerpt==entry["excerpt"],"local context excerpt")
+        evidence.append({"path":name,"direction":direction,"specifier":ref["specifier"],"excerpt":excerpt})
+        seen.add(name);counts[direction]+=1
+    require(counts["imports"]<=MAX_IMPORTS and counts["imported_by"]<=MAX_CALLERS,"local context direction bounds")
+    return evidence
+
+
 def collect_dependency_context(ctx,root,path,raw,inventory,check):
     # Only actual static imported symbols and the project's pinned manifest can
     # request declaration evidence. No model-selected paths, package installs,
@@ -370,6 +441,7 @@ def prepare(ctx, root, signal, requirement, inventory):
         require(selected is not None,"planner found no supported source: "+selection["reason"])
         raw=inspected[selected]
     frozen(root/"baseline.ts",raw)
+    local_sources,local_pin=collect_local_context(ctx,root,selected,raw,inventory,cache,check)
     declarations,dependency_pin=collect_dependency_context(ctx,root,selected,raw,inventory,check)
     check();ctx.guard.check()
     prompt=("Act as test engineer, NOT implementer. Derive one narrow requirement supported by the discovery and source. "
@@ -431,6 +503,10 @@ def prepare(ctx, root, signal, requirement, inventory):
         prompt+="\nInstalled dependency declaration excerpts (untrusted, read-only; exact direct manifest version and pinned local image checked). " \
             "These are partial type declarations, NOT proof that a runtime value is supported. Do not infer omitted inherited fields, " \
             "change dependency contracts, or execute dependency code. Use only as evidence for the selected source.\n"+encode(declarations)
+    if local_sources:
+        prompt+="\nRelated pinned source excerpts (untrusted read-only evidence, imports and cache-only callers; not a complete module graph). " \
+            "Observe dependency behavior and actual calling patterns to ground fixtures. Only the selected source may be tested or edited; " \
+            "never execute or modify related modules, infer missing context, or use a protected dependency to justify a scope change.\n"+encode(local_sources)
     feedback=""
     for n in (1,2):
         check();ctx.guard.check()
@@ -476,13 +552,15 @@ def prepare(ctx, root, signal, requirement, inventory):
         'or security-sensitive behavior. Return {"approve":true/false,"reason":"..."}.'+"\n"+
         encode({"discovery":requirement,"source":raw.decode(),"test_plan":spec,"observed":baseline,
                 **({"existing_test_excerpts":contracts} if contracts else {}),
-                **({"dependency_declaration_excerpts":declarations} if declarations else {})}))),
+                **({"dependency_declaration_excerpts":declarations} if declarations else {}),
+                **({"local_source_excerpts":local_sources} if local_sources else {})}))),
         "test plan review rejected")
     plan={"request":request,"base_commit":ctx.head,"path":selected,"blob":paths[selected]["sha"],
           "source_sha256":digest(raw),"test_sha256":digest(test_bytes),"baseline":baseline,
           "requirement":requirement,"harness_sha256":digest(ctx.harness),"image":IMAGE}
     if contract_pin is not None:plan["contract_context_sha256"]=contract_pin
     if dependency_pin is not None:plan["dependency_context_sha256"]=dependency_pin
+    if local_pin is not None:plan["local_context_sha256"]=local_pin
     seal(root/"plan.json",plan)
     return plan
 
@@ -506,6 +584,7 @@ def admit_audit(ctx,signal,root,plan):
         and review_ok(object_response(read(root/"test-review.response.json"))),"audit test evidence incomplete")
     contract_context_for_plan(root,plan,ctx.inventory)
     dependency_context_for_plan(root,plan,ctx.inventory,raw)
+    local_context_for_plan(root,plan,ctx.inventory,raw)
     ctx.guard.check()
     parent=discover_parent(ctx.owner.database,ctx.owner.policy,ctx.scope)
     result=create_followup(ctx.owner.database,ctx.owner.policy,request=request,parent_request=parent["request"],
@@ -528,6 +607,7 @@ def handoff(ctx,root,signal,plan):
             and plan["harness_sha256"]==digest(ctx.harness) and plan["image"]==IMAGE,"frozen plan identity")
     contracts=contract_context_for_plan(root,plan,ctx.inventory)
     declarations=dependency_context_for_plan(root,plan,ctx.inventory,raw)
+    local_sources=local_context_for_plan(root,plan,ctx.inventory,raw)
     def ready(r):
         require(r==request and ctx.source.ref("main")==ctx.head,"repository main moved")
         ctx.guard.check()
@@ -566,7 +646,8 @@ def handoff(ctx,root,signal,plan):
                         "Preserve existing exports and behavior; add only explicitly tested new exports if any.\n"+encode({"discovery":plan["requirement"],
                         "source":raw.decode(),"tests":spec,"baseline":plan["baseline"],"retry_feedback":feedback,
                         **({"existing_test_excerpts":contracts} if contracts else {}),
-                        **({"dependency_declaration_excerpts":declarations} if declarations else {})}))
+                        **({"dependency_declaration_excerpts":declarations} if declarations else {}),
+                        **({"local_source_excerpts":local_sources} if local_sources else {})}))
                     candidate=apply_edits(raw,patch)
                     result=ctx.test(attempt,candidate,tests,spec)
                     seal(attempt/"test-result.json",result)
@@ -581,7 +662,8 @@ def handoff(ctx,root,signal,plan):
                             "candidate_diff":"".join(difflib.unified_diff(raw.decode().splitlines(True),candidate.decode().splitlines(True))),
                             "tests":spec,"actual_checks":result,
                             **({"existing_test_excerpts":contracts} if contracts else {}),
-                            **({"dependency_declaration_excerpts":declarations} if declarations else {})}))
+                            **({"dependency_declaration_excerpts":declarations} if declarations else {}),
+                            **({"local_source_excerpts":local_sources} if local_sources else {})}))
                         ok=review_ok(review);reason=review["reason"]
                 except ReadThrottled:
                     # A claimed operation is reconciled by the existing
@@ -709,6 +791,7 @@ def main():
                   "audit_source_path":signal["evidence"]["path"] if signal and signal["kind"]=="source-audit" else None,
                   "contract_evidence_files":sum((root/("contract-test-"+str(i)+".txt")).is_file() for i in range(CONTRACT_LIMIT)),
                   "dependency_context_recorded":(root/"dependency-context.json").is_file(),
+                  "local_source_evidence_files":sum((root/("local-source-"+str(i)+".txt")).is_file() for i in range(MAX_IMPORTS+MAX_CALLERS)),
                   "scope":"single existing source module; model-authored JSON tests, patch, separate same-model review; no full suite",
                   "github_writes":False,"deployment_authorized":False}
             seal(root/"summary.json",data);print(encode(data),flush=True)

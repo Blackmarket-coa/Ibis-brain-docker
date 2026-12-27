@@ -154,3 +154,13 @@ class CachedSource:
         require(type(raw) is bytes and 0<len(raw)<=MAX_FILE and blob_sha(raw)==sha,"source blob identity")
         if not cached:self._save(path,raw)
         return raw
+
+    def cached_blob_ids(self):
+        """List immutable cache keys only; no remote request or payload read."""
+        return sorted(p.name[5:] for p in self.root.iterdir() if p.name.startswith("blob-") and SHA.fullmatch(p.name[5:]))
+
+    def peek_blob(self,sha):
+        """A missing cache key remains missing; never contact GitHub."""
+        raw=self._read(self._path("blob",sha),MAX_FILE)
+        if raw is not None:require(0<len(raw)<=MAX_FILE and blob_sha(raw)==sha,"cached source blob identity")
+        return raw
