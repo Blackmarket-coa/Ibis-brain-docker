@@ -1,0 +1,52 @@
+"""Transport constraints for the BF test engineer; never an acceptance policy.
+
+The sealed llama.cpp b12977 server supports the json_schema response format.
+Use its documented subset (closed properties, anyOf, enums, bounded arrays,
+strings and integers). Arbitrary JSON values are still necessary for fixture
+data. The host's validate_tests and baseline/review gates remain authoritative.
+"""
+
+
+def closed(properties, optional=()):
+    return {"type":"object", "properties":properties,
+            "required":[key for key in properties if key not in optional],
+            "additionalProperties":False}
+
+
+def bounded_string(maximum):
+    return {"type":"string", "minLength":1, "maxLength":maximum}
+
+
+def test_plan_schema():
+    exception={"type":"string","enum":["Error","TypeError","RangeError"]}
+    arguments={"type":"array","items":{},"maxItems":8}
+    call=closed({"module":bounded_string(160),"member":bounded_string(203),
+                 "args":arguments,"count":{"type":"integer","minimum":0,"maximum":20}})
+    projection={"type":"array","minItems":1,"maxItems":12,
+                "items":{"anyOf":[bounded_string(100),
+                           {"type":"integer","minimum":0,"maximum":1000}]}}
+    expected={"anyOf":[closed({"return":{}}),closed({"throws":exception}),
+                       closed({"undefined":{"const":True}}),
+                       closed({"at":projection,"equals":{}}),
+                       closed({"textIncludes":bounded_string(500)}),
+                       closed({"textExcludes":bounded_string(500)}),closed({"call":call})]}
+    case=closed({"id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,60}$"},
+                 "kind":{"type":"string","enum":["red","preserve"]},
+                 "export":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_]{0,100}$"},
+                 "args":arguments,"expected":expected,
+                 # Dynamic mock modules and nested literals remain host-validated.
+                 "mocks":{"type":"object","additionalProperties":True},
+                 "globals":{"type":"object","additionalProperties":True},
+                 "new_export":{"type":"boolean"}},
+                optional=("mocks","globals","new_export"))
+    return {"anyOf":[closed({"requirement":bounded_string(1200),
+                             "cases":{"type":"array","minItems":3,"maxItems":12,"items":case}}),
+                     closed({"unsupported":bounded_string(1000)})]}
+
+
+def response_format(role):
+    if role in ("test-plan","test-plan-retry"):
+        return {"type":"json_schema","json_schema":{
+            "name":"ibis_test_plan","schema":test_plan_schema()}}
+    # Preserve the working transport for other roles until separately qualified.
+    return {"type":"json_object"}
