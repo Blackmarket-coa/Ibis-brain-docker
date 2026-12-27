@@ -268,11 +268,21 @@ def prepare(ctx, root, signal, requirement, inventory):
        'Each member descriptor must be an object with exactly ONE key: {"value":JSON value} for a constant, '
        '{"return":JSON value} for a callable, or {"throws":"Error"} (or TypeError/RangeError) for a throwing callable. '
        'For example {"./api":{"getRows":{"return":[]},"DEFAULT_LIMIT":{"value":10},"fail":{"throws":"Error"}}}. '
-       "Never put a bare literal, source code, function, nested member map, or multiple descriptor keys in place of a descriptor. "
+       "Never put a bare literal, source code, function, or multiple descriptor keys in place of a descriptor. "
+       'A factory that returns an object with callable members can use exactly one return_object descriptor: '
+       '{"createLogger":{"return_object":{"warn":{"return":null},"info":{"return":null}}}}. '
+       'Use only one level of literal members, no nested factories; call assertion member can be "createLogger.warn". '
        "Use only runtime imports as written in the pinned source and named accessed exports; if unsupported, defer. "
        "Every accessed runtime import/member needs a literal fixture. Async resolved calls supported; JSX is projected, not browser mounted. "
        'Optional "globals":{"browser":true,"storage":{"initial":{"key":"value"},"deny":["get","set","remove"]}}; '
-       'storage call module is "window.localStorage". For a missing feature export only, use "new_export":true on red cases; '
+       'storage call module is "window.localStorage". Synthetic network fixture: '
+       '"globals":{"fetch":[{"url":"https://fixture.invalid/path","status":200,"body":{"ok":true}}]}. '
+       "Only synthetic GET URLs on https://fixture.invalid/, with a matching fixture for every call; no real hosts or HTTP requests. "
+       'Use status and body (JSON) or text (string), or {"url":"https://fixture.invalid/path","throws":"TypeError"}. '
+       "The response supports status, ok, text() and json(); AbortSignal.timeout construction is simulated without timers. "
+       'Call observation uses module "global.fetch", member "request", args ["GET","https://fixture.invalid/path"]. '
+       "Each case is a fresh module context with one invocation; do not assert cross-invocation caching/state/timing behavior. "
+       'For a missing feature export only, use "new_export":true on red cases; '
        "preservation tests must call existing exports. No behavior outside the pinned file. "
        +("This is an audit: existing exports only; do not add a feature. " if audit else "")
        +"\nRequirement:\n"+requirement+"\nSource:\n"+raw.decode())
@@ -444,12 +454,12 @@ def handoff(ctx,root,signal,plan):
         print(encode({"request":request,"attempt":n,"verified":ok,"reason":grade["reason"]}),flush=True)
 
 
-def harness_for_plan(plan, current, legacy):
+def harness_for_plan(plan, current, *legacy):
     # New work uses the diagnostic harness. Existing plans must use the exact
     # retained legacy/current bytes pinned before admission, never a rebound hash.
     if plan is None:return current
     pin=plan["harness_sha256"]
-    for candidate in (current,legacy):
+    for candidate in (current,*legacy):
         if digest(candidate)==pin:return candidate
     raise ValueError("unknown frozen harness; reconcile without rebinding")
 
@@ -472,14 +482,15 @@ def main():
         require(tree["truncated"] is False and tree["sha"]==commit["tree"]["sha"],"complete pinned source tree")
         inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
         legacy_harness=(HERE/"autonomous_test.mjs").read_bytes()
-        harness=(HERE/"autonomous_test_diagnostics.mjs").read_bytes()
+        diagnostic_harness=(HERE/"autonomous_test_diagnostics.mjs").read_bytes()
+        harness=(HERE/"autonomous_test_interactions.mjs").read_bytes()
         model=LocalModel(guard,state)
         def test(root,raw,test_bytes,spec):
             selected_harness=ctx.harness
             guard.check();frozen(root/"test.mjs",selected_harness)
             result=NodeImageChecks(root,IMAGE,digest(selected_harness))({"A":raw,"B":test_bytes})
             guard.check()
-            if selected_harness==harness:require("diagnostics" in result,"diagnostic harness receipt required")
+            if selected_harness!=legacy_harness:require("diagnostics" in result,"diagnostic harness receipt required")
             return test_receipt(result,raw,test_bytes,spec)
         ctx=SimpleNamespace(owner=owner,scope=scope,source=source,head=head,inventory=inventory,
                             guard=guard,model=model,harness=harness,test=test,source_cache={})
@@ -544,7 +555,7 @@ def main():
                         status=category;reason="scope triage; no code or owner setting changed";triaged+=1
                     else:
                         plan=load(root/"plan.json") if (root/"plan.json").exists() else None
-                        ctx.harness=harness_for_plan(plan,harness,legacy_harness)
+                        ctx.harness=harness_for_plan(plan,harness,diagnostic_harness,legacy_harness)
                         if plan is None:plan=prepare(ctx,root,signal,requirement,inventory)
                         require(plan["requirement"]==requirement,"discovery text changed since plan")
                         if signal["kind"]=="source-audit" and request not in queue_rows(owner.database):

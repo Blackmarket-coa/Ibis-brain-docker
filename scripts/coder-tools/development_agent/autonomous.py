@@ -68,6 +68,54 @@ def select_path(reply, inventory):
     return reply["path"]
 
 
+def fixture_name(name):
+    return (type(name) is str and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,100}",name)
+            and name not in ("constructor","prototype","__proto__"))
+
+
+def literal_descriptor(value):
+    return (type(value) is dict and set(value) in ({"value"},{"return"},{"throws"})
+            and ("throws" not in value or value["throws"] in ("Error","TypeError","RangeError")))
+
+
+def fixture_descriptor(value):
+    if literal_descriptor(value):return True
+    # A factory may return one bounded object of literal member descriptors.
+    # Nested factories and executable descriptors are not allowed.
+    return (type(value) is dict and set(value)=={"return_object"}
+            and type(value["return_object"]) is dict and 1<=len(value["return_object"])<=16
+            and all(fixture_name(k) and literal_descriptor(v) for k,v in value["return_object"].items()))
+
+
+def callable_fixture(mocks,module,member):
+    members=mocks.get(module,{})
+    if member in members:return "value" not in members[member]
+    parts=member.split(".")
+    if len(parts)!=2:return False
+    factory=members.get(parts[0],{}).get("return_object",{})
+    return parts[1] in factory and "value" not in factory[parts[1]]
+
+
+def fetch_fixtures(rows):
+    if type(rows) is not list or not 1<=len(rows)<=8:return False
+    seen=set()
+    for row in rows:
+        if type(row) is not dict or set(row) not in ({"url","status","body"},{"url","status","text"},{"url","throws"}):
+            return False
+        url=row["url"]
+        # Exact synthetic host, printable URL, no fragments or credentials.
+        if (type(url) is not str or len(url)>512 or not re.fullmatch(r"https://fixture\.invalid/[!-~]*",url)
+                or "#" in url or "\\" in url or url in seen):return False
+        seen.add(url)
+        if "throws" in row:
+            if row["throws"] not in ("Error","TypeError","RangeError"):return False
+        else:
+            if type(row["status"]) is not int or not 200<=row["status"]<=599:return False
+            if "text" in row and (type(row["text"]) is not str or len(row["text"])>4096):return False
+            if "body" in row and len(encode(row["body"]))>4096:return False
+    return True
+
+
 def validate_tests(spec):
     require(type(spec) is dict and set(spec) == {"requirement", "cases"}
             and type(spec["requirement"]) is str and 1 <= len(spec["requirement"]) <= 1200,
@@ -96,15 +144,13 @@ def validate_tests(spec):
             require(type(module) is str and re.fullmatch(r"[@a-zA-Z0-9_./-]{1,160}", module)
                     and type(members) is dict and len(members) <= 24, "literal module fixture")
             for member_index, (name, descriptor) in enumerate(sorted(members.items(), key=lambda item: str(item[0]))):
-                require(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,100}", name)
-                        and name not in ("constructor", "prototype", "__proto__")
-                        and type(descriptor) is dict and set(descriptor) in ({"value"}, {"return"}, {"throws"})
-                        and ("throws" not in descriptor or descriptor["throws"] in ("Error","TypeError","RangeError")),
+                require(fixture_name(name) and fixture_descriptor(descriptor),
                         f"literal fixture member: case {case_id}, mock module #{module_index+1}, "
                         f"member #{member_index+1} (sorted keys); expected named member with exactly one "
-                        "value, return or throws descriptor (throws: Error/TypeError/RangeError)")
+                        "value, return or throws descriptor (throws: Error/TypeError/RangeError), "
+                        "or return_object with one level of literal members")
         globals_=row.get("globals",{})
-        require(type(globals_) is dict and set(globals_)<={"browser","storage"} and
+        require(type(globals_) is dict and set(globals_)<={"browser","storage","fetch"} and
                 type(globals_.get("browser",False)) is bool,"literal browser fixture")
         if "storage" in globals_:
             st=globals_["storage"]
@@ -113,6 +159,7 @@ def validate_tests(spec):
                     and all(type(k) is str and type(v) is str for k,v in st["initial"].items())
                     and type(st["deny"]) is list and len(st["deny"])<=3
                     and all(x in ("get","set","remove") for x in st["deny"]),"bounded storage fixture")
+        if "fetch" in globals_:require(fetch_fixtures(globals_["fetch"]),"bounded synthetic fetch fixture")
         key = encode([row["export"], row["args"], mocks,globals_])
         if key in distinct:
             raise ValueError(f"duplicate test invocation: case {case_id} matches {distinct[key]}; "
@@ -141,10 +188,11 @@ def validate_tests(spec):
                     and type(call["module"]) is str and type(call["member"]) is str
                     and type(call["args"]) is list and len(call["args"])<=8
                     and type(call["count"]) is int and 0<=call["count"]<=20
-                    and ((call["module"] in mocks and call["member"] in mocks[call["module"]]
-                          and "value" not in mocks[call["module"]][call["member"]]) or
+                    and (callable_fixture(mocks,call["module"],call["member"]) or
                          (call["module"]=="window.localStorage" and "storage" in globals_
-                          and call["member"] in ("getItem","setItem","removeItem"))),"bound call assertion")
+                          and call["member"] in ("getItem","setItem","removeItem")) or
+                         (call["module"]=="global.fetch" and "fetch" in globals_
+                          and call["member"]=="request")),"bound call assertion")
         red += row["kind"] == "red"
         preserve += row["kind"] == "preserve"
     require(red >= 1 and preserve >= 2, "red plus two preservation controls required")
