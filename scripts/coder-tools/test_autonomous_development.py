@@ -73,6 +73,61 @@ class AutonomousTests(unittest.TestCase):
             signal_data({**s,"request":"changed"},None,Source(),{path:{"sha":blob_sha(raw)}})
 
 
+class ModelTransportTests(unittest.TestCase):
+    def test_every_role_requests_structured_json_and_preserves_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import LocalModel
+        roles = ("navigate", "select", "test-plan", "test-plan-retry",
+                 "test-review", "author", "review")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = LocalModel(SimpleNamespace(check=Mock()), root)
+            model.start = Mock()
+            model.close = Mock()
+            model.proc = SimpleNamespace(poll=lambda: None)
+
+            def http(method, path, body, timeout):
+                packet = json.loads(body)
+                self.assertEqual(method, "POST")
+                self.assertEqual(path, "/v1/chat/completions")
+                self.assertEqual(packet["response_format"], {"type": "json_object"})
+                self.assertFalse(packet["stream"])
+                self.assertNotIn("tools", packet)
+                return {"choices": [{"finish_reason": "stop",
+                        "message": {"content": '{"ok":true}'}}]}
+            model.http = http
+            for role in roles:
+                self.assertEqual(model.ask(root, role, "fixture"), {"ok": True})
+                intent = json.loads((root / (role + ".intent.json")).read_text())
+                self.assertEqual(intent["response_format"], {"type": "json_object"})
+                self.assertTrue((root / (role + ".response.json")).is_file())
+            self.assertEqual(model.requests, len(roles))
+            model.close.assert_not_called()
+
+    def test_malformed_response_is_sealed_and_fails_closed(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import LocalModel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = LocalModel(SimpleNamespace(check=Mock()), root)
+            model.start = Mock()
+            model.close = Mock()
+            model.proc = SimpleNamespace(poll=lambda: None)
+            response = {"choices": [{"finish_reason": "stop",
+                        "message": {"content": 'Looking at the requirement...'}}]}
+            model.http = Mock(return_value=response)
+            with self.assertRaises(json.JSONDecodeError):
+                model.ask(root, "navigate", "fixture")
+            self.assertEqual(json.loads((root / "navigate.response.json").read_text()), response)
+            model.close.assert_called_once()
+            with self.assertRaises(ValueError):
+                model.ask(root, "navigate", "fixture")
+            self.assertEqual(model.requests, 1)
+            model.http.assert_called_once()
+
+
 class FlowTests(unittest.TestCase):
     def test_two_new_work_items_and_durable_owner_handoff(self):
         import sqlite3
