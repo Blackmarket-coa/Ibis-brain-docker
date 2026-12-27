@@ -25,9 +25,11 @@ class AutonomousTests(unittest.TestCase):
                   "backend/src/lib/oidc-mxid.ts","backend/src/api/entitlements/access.ts",
                   "admin-panel/src/lib/register-or-sign-in.ts","backend/src/api/admin/collective/resolve-escrow/route.ts",
                   "backend/src/api/admin/vendor-hype/oracle-keys/rotate/route.ts","backend/src/api/middlewares/embed-key.ts",
-                  "backend/src/lib/commission.ts","backend/src/lib/settlements.ts"):
+                  "backend/src/lib/commission.ts","backend/src/lib/settlements.ts","backend/src/lib/card-dispute-fee.ts",
+                  "vendor-panel/src/lib/fee-rules.ts","backend/src/lib/chargebacks.ts"):
             self.assertFalse(eligible_path(p),p)
         self.assertTrue(eligible_path("storefront/src/lib/assortment.ts"))
+        self.assertTrue(eligible_path("storefront/src/lib/coffee.ts"))
 
     def test_identity_scope_rechecked_on_frozen_plan_handoff(self):
         from run_autonomous_development import admit_audit,handoff
@@ -89,6 +91,47 @@ class AutonomousTests(unittest.TestCase):
         self.assertEqual(signal["request"],s["request"]);self.assertEqual(req,item)
         with self.assertRaises((ValueError,RuntimeError)):
             signal_data({**s,"request":"changed"},None,Source(),{path:{"sha":blob_sha(raw)}})
+
+
+class LocalSourceContextTests(unittest.TestCase):
+    def test_relative_resolution_is_unambiguous_and_scope_bound(self):
+        from development_agent.local_context import relative_references
+        path="backend/src/lib/a.ts"
+        paths=("backend/src/lib/b.ts","backend/src/lib/ambig.ts","backend/src/lib/ambig/index.ts",
+               "backend/src/lib/card-dispute-fee.ts","vendor-panel/src/lib/c.ts","backend/src/lib/link.ts")
+        inv={p:{"type":"blob","mode":"100644","sha":blob_sha(b"abc"),"size":3} for p in paths}
+        inv[paths[-1]]["mode"]="120000"
+        source=b'''import { B } from "./b";
+import { C } from "./ambig";
+import { Fee } from "./card-dispute-fee";
+import { D } from "../../../vendor-panel/src/lib/c";
+import { Link } from "./link";
+import { Alias } from "@/lib/b";'''
+        self.assertEqual(relative_references(path,source,inv),[{"path":paths[0],"specifier":"./b","clause":"{ B }"}])
+
+    def test_pinned_local_context_and_cached_caller(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import collect_local_context,local_context_for_plan
+        path="backend/src/lib/a.ts";dep="backend/src/lib/b.ts";caller="backend/src/lib/use-a.ts";uncached="backend/src/lib/other.ts"
+        raw=b'import { B } from "./b"; export const a=(x:B)=>x.amount;'
+        dep_raw=b"export interface B { amount: number; }"
+        caller_raw=b'import { a } from "./a"; export const total=a({amount:3});'
+        files={path:raw,dep:dep_raw,caller:caller_raw,uncached:b'import { a } from "./a"; export const other=a({amount:5});'}
+        inv={p:{"type":"blob","mode":"100644","sha":blob_sha(data),"size":len(data)} for p,data in files.items()}
+        source=SimpleNamespace(blob=Mock(return_value=dep_raw),cached_blob_ids=lambda:[blob_sha(caller_raw)],peek_blob=Mock(return_value=caller_raw))
+        ctx=SimpleNamespace(head="b"*40,source=source,guard=SimpleNamespace(check=lambda:None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            evidence,pin=collect_local_context(ctx,root,path,raw,inv,{},lambda:None)
+            self.assertEqual([(r["path"],r["direction"]) for r in evidence],[(dep,"imports"),(caller,"imported_by")])
+            source.blob.assert_called_once_with(blob_sha(dep_raw));source.peek_blob.assert_called_once_with(blob_sha(caller_raw))
+            plan={"base_commit":ctx.head,"path":path,"local_context_sha256":pin}
+            self.assertEqual(local_context_for_plan(root,plan,inv,raw),evidence)
+            self.assertEqual(collect_local_context(ctx,root,path,raw,inv,{},lambda:None),(evidence,pin))
+            source.blob.assert_called_once();source.peek_blob.assert_called_once()
+            (root/"local-source-1.txt").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):local_context_for_plan(root,plan,inv,raw)
 
 
 class DependencyContractTests(unittest.TestCase):
@@ -532,6 +575,8 @@ class SourceCacheTests(unittest.TestCase):
                 self.assertEqual(c.commit(head),upstream.commit.return_value)
                 self.assertEqual(c.tree(tree),upstream.tree.return_value)
                 self.assertEqual(c.blob(blob),raw)
+                self.assertEqual(c.cached_blob_ids(),[blob]);self.assertEqual(c.peek_blob(blob),raw)
+                self.assertIsNone(c.peek_blob("3"*40))
             self.assertEqual(upstream.ref.call_count,2)
             upstream.commit.assert_called_once_with(head)
             upstream.tree.assert_called_once_with(tree)
@@ -783,23 +828,28 @@ class NavigationTests(unittest.TestCase):
                    "containers":[],"units":[]}
             owner=OwnerDevelopment(db,policy,plans)
             path="backend/src/utils/amount.ts"
-            raw=b'import type { Amount } from "@ibis-fixture/types"; export function amount(x: Amount) { return x; }'
+            raw=b'import type { Amount } from "@ibis-fixture/types"; import type { NumericRule } from "./number-rules"; export function amount(x: Amount) { return x; }'
             candidate=raw.replace(b"return x;",b"return Math.abs(x);")
             spec=AutonomousTests().spec()
             inv={path:{"path":path,"size":len(raw),"sha":blob_sha(raw),"type":"blob","mode":"100644"}}
             test_path="backend/src/utils/amount.test.ts"
             contract=b'import {amount} from "./amount"; it("preserves positive inputs",()=>expect(amount(3)).toBe(3))'
             inv[test_path]={"path":test_path,"size":len(contract),"sha":blob_sha(contract),"type":"blob","mode":"100644"}
+            dep_path="backend/src/utils/number-rules.ts";dep=b'export interface NumericRule { absolute: boolean }'
+            caller_path="backend/src/utils/consumer.ts";caller=b'import {amount} from "./amount"; export const result=amount(-4);'
+            for p,content in ((dep_path,dep),(caller_path,caller)):
+                inv[p]={"path":p,"size":len(content),"sha":blob_sha(content),"type":"blob","mode":"100644"}
             manifest=encode({"dependencies":{"@ibis-fixture/types":"1.2.3"}}).encode()
             inv["backend/package.json"]={"path":"backend/package.json","size":len(manifest),"sha":blob_sha(manifest),"type":"blob","mode":"100644"}
             signal=audit_signal(path,blob_sha(raw))
             class Source:
                 def ref(self,branch):return "b"*40
-                def blob(self,sha):return {blob_sha(raw):raw,blob_sha(contract):contract,blob_sha(manifest):manifest}[sha]
+                def blob(self,sha):return {blob_sha(raw):raw,blob_sha(contract):contract,blob_sha(manifest):manifest,blob_sha(dep):dep}[sha]
             class Model:
                 def ask(self,d,role,prompt):
                     assert test_path in prompt and "preserves positive inputs" in prompt
                     assert "export type Amount = number" in prompt
+                    assert "NumericRule { absolute: boolean }" in prompt and "result=amount(-4)" in prompt
                     vals={"test-plan":{"requirement":"not valid","cases":[]},"test-plan-retry":spec,"test-review":{"approve":True,"reason":"fixture"},
                           "author":{"edits":[{"old":"return x;","new":"return Math.abs(x);"}]},"review":{"approve":True,"reason":"fixture"}}
                     v=vals[role]
@@ -812,11 +862,13 @@ class NavigationTests(unittest.TestCase):
                 return {"hashes":{k:digest(v) for k,v in snapshot.items()},"excerpts":[{"package":"@ibis-fixture/types",
                     "version":"1.2.3","symbol":"Amount","path":"index.d.ts","excerpt":"export type Amount = number"}]}
             ctx=SimpleNamespace(owner=owner,scope=scope,source=Source(),head="b"*40,inventory=inv,
-                guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=test,dependency_reader=reader)
+                guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=test,dependency_reader=reader,
+                source_cache={blob_sha(caller):caller})
             job=root/"audit";job.mkdir()
             plan=prepare(ctx,job,signal,audit_requirement(signal),inv)
             self.assertEqual(plan["contract_context_sha256"],digest((job/"contract-context.json").read_bytes()))
             self.assertEqual(plan["dependency_context_sha256"],digest((job/"dependency-context.json").read_bytes()))
+            self.assertEqual(plan["local_context_sha256"],digest((job/"local-context.json").read_bytes()))
             self.assertTrue((job/"plan-test-1/rejected.json").exists())
             self.assertNotIn(signal["request"],queue_rows(db))
             with self.assertRaises(ValueError):admit_audit(ctx,signal,job,{**plan,"test_sha256":"0"*64})
