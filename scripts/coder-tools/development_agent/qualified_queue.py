@@ -1,4 +1,5 @@
 """Reusable, explicitly approved FBM issue-pack queue. No model or network here."""
+from contextlib import closing
 import json
 from pathlib import Path
 import re
@@ -72,7 +73,7 @@ def bound_pack(directory,entry):
 
 def queue_rows(database):
     # One read transaction: do not mutate, resume or register unapproved tasks.
-    with sqlite3.connect(Path(database).resolve(strict=True).as_uri()+"?mode=ro",uri=True) as db:
+    with closing(sqlite3.connect(Path(database).resolve(strict=True).as_uri()+"?mode=ro",uri=True)) as db, db:
         db.row_factory=sqlite3.Row
         db.execute("BEGIN")
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

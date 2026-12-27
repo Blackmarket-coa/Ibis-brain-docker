@@ -1074,3 +1074,57 @@ class PlanDecompositionTests(unittest.TestCase):
             self.assertEqual(result["state"],"plan_decomposition_deferred")
             self.assertIn("head changed",result["reason"])
             self.assertFalse((choice[4]/"proposal.json").exists())
+
+
+class ClockHarnessTests(unittest.TestCase):
+    def test_native_fixed_clock_and_prior_response_fixtures(self):
+        import subprocess
+        root=Path(__file__).parent
+        subprocess.run(["node",str(root/"test_autonomous_clock_runtime.mjs")],check=True,timeout=20)
+        subprocess.run(["node",str(root/"test_autonomous_responses_runtime.mjs"),"clock"],check=True,timeout=20)
+
+    def test_clock_fixture_validation_and_distinct_boundary_invocations(self):
+        from copy import deepcopy
+        spec=AutonomousTests().spec()
+        for row,epoch in zip(spec["cases"],(-8640000000000000,0,8640000000000000)):
+            row["args"]=[0]
+            row["globals"]={"clock":{"now_ms":epoch}}
+        validate_tests(spec)
+        for bad in (None,[],{},{"now_ms":True},{"now_ms":"0"},{"now_ms":0.5},
+                    {"now_ms":8640000000000001},{"now_ms":-8640000000000001},
+                    {"now_ms":0,"advance_ms":1}):
+            invalid=deepcopy(spec);invalid["cases"][0]["globals"]["clock"]=bad
+            with self.assertRaisesRegex(ValueError,"fixed clock fixture"):validate_tests(invalid)
+        duplicate=deepcopy(spec);duplicate["cases"][1]["globals"]=duplicate["cases"][0]["globals"]
+        with self.assertRaisesRegex(ValueError,"duplicate test invocation"):validate_tests(duplicate)
+
+    def test_clock_harness_preserves_all_four_historical_harnesses(self):
+        from run_autonomous_development import harness_for_plan
+        root=Path(__file__).parent
+        versions=[(root/name).read_bytes() for name in ("autonomous_test_clock.mjs","autonomous_test_responses.mjs",
+                  "autonomous_test_interactions.mjs","autonomous_test_diagnostics.mjs","autonomous_test.mjs")]
+        self.assertEqual(len({digest(x) for x in versions}),5)
+        self.assertEqual(harness_for_plan(None,*versions),versions[0])
+        for v in versions:self.assertEqual(harness_for_plan({"harness_sha256":digest(v)},*versions),v)
+
+    def test_read_only_queue_connections_explicitly_close(self):
+        import sqlite3
+        from unittest.mock import patch
+        from development_agent.qualified_queue import queue_rows
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"queue.sqlite"
+            c=sqlite3.connect(db)
+            c.execute("CREATE TABLE tasks(request TEXT,status TEXT,instruction TEXT)")
+            request="ibis-discovery-"+"a"*64
+            c.execute("INSERT INTO tasks VALUES(?,?,?)",(request,"paused","test"))
+            c.commit();c.close()
+            conn=sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)
+            with patch("development_agent.qualified_queue.sqlite3.connect",return_value=conn):
+                self.assertEqual(queue_rows(db)[request]["status"],"paused")
+            with self.assertRaises(sqlite3.ProgrammingError):conn.execute("SELECT 1")
+            # Failure paths close too; read-only schema failure can't leak one.
+            failing=sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)
+            conn2=sqlite3.connect(db);conn2.execute("DROP TABLE tasks");conn2.commit();conn2.close()
+            with patch("development_agent.qualified_queue.sqlite3.connect",return_value=failing):
+                with self.assertRaises(sqlite3.OperationalError):queue_rows(db)
+            with self.assertRaises(sqlite3.ProgrammingError):failing.execute("SELECT 1")

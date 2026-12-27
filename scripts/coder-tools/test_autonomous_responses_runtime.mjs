@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import {runCompiled} from "./autonomous_test_responses.mjs";
+import {runCompiled as responses} from "./autonomous_test_responses.mjs";
+import {runCompiled as clock} from "./autonomous_test_clock.mjs";
+const runCompiled=process.argv[2]==="clock"?clock:responses;
 
 function run(code,mocks,expected,args=[]){
   return runCompiled(code,["client"],{cases:[{id:"test",export:"f",args,mocks,expected}]});
