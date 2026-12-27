@@ -93,6 +93,55 @@ class AutonomousTests(unittest.TestCase):
             signal_data({**s,"request":"changed"},None,Source(),{path:{"sha":blob_sha(raw)}})
 
 
+class AuditScreenTests(unittest.TestCase):
+    def test_literal_modules_are_skipped_but_ambiguous_syntax_is_not(self):
+        from development_agent.audit_screen import screen_source
+        for raw in (b'/** export function fake() {} */\nexport const X = "a" + "b"',
+                    b'export const X = 3; export const Y = true;',b'export const X = `static`'):
+            result=screen_source(raw)
+            self.assertEqual(result["classification"],"literal_only")
+            self.assertEqual(result["callable_hints"],0)
+        for raw in (b'export const X = `dynamic ${call()}`',b'export const X = makeValue()',
+                    b'export const X = {method(){return 1}}',b'export { x } from "./x"',
+                    b'export const X = "a"; export const f = () => 1;',b'export const X = "a"; doSomething();'):
+            self.assertNotEqual(screen_source(raw)["classification"],"literal_only")
+        plain=screen_source(b'export function f(x){return x} // if && || throw')
+        branch=screen_source(b'export const f=(x)=>x===null ? 0 : x ?? 1')
+        self.assertEqual(plain["branch_hints"],0)
+        self.assertGreater(branch["branch_hints"],plain["branch_hints"])
+
+    def test_shortlist_is_bounded_reuses_receipts_and_preserves_started_work(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from development_agent.work_navigation import audit_signal
+        from run_autonomous_development import prescreen_audits
+        paths=[f"backend/src/utils/example{i}.ts" for i in range(5)]
+        raws=[b'export const X = "a" + "b"',b'export function f(x){return x}',
+              b'export function f(x){if(x<0)return -x;return x ?? 1}',b'export const result=doSomething()',
+              b'export function ignored(x){return x}']
+        inv={p:{"path":p,"type":"blob","mode":"100644","sha":blob_sha(raw),"size":len(raw)} for p,raw in zip(paths,raws)}
+        signals=[audit_signal(p,inv[p]["sha"]) for p in paths]
+        source=SimpleNamespace(blob=Mock(side_effect={blob_sha(raw):raw for raw in raws}.__getitem__))
+        ctx=SimpleNamespace(head="a"*40,inventory=inv,source=source,source_cache={},guard=SimpleNamespace(check=lambda:None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);result_root=lambda request:root/request
+            chosen,results=prescreen_audits(ctx,signals,result_root)
+            self.assertEqual(chosen,signals[2]);self.assertEqual(len(results),4)
+            self.assertEqual(results[0][1]["classification"],"literal_only")
+            self.assertEqual(source.blob.call_count,4)
+            self.assertFalse(result_root(signals[4]["request"]).exists())
+            ctx.source_cache.clear()
+            chosen_again,results_again=prescreen_audits(ctx,signals,result_root)
+            self.assertEqual(chosen_again,chosen);self.assertTrue(all(r[3] for r in results_again))
+            self.assertEqual(source.blob.call_count,4)
+            started=result_root(signals[1]["request"])/"started.json";started.write_text("{}")
+            self.assertEqual(prescreen_audits(ctx,signals,result_root),(signals[1],[]))
+            started.unlink()
+            # A receipt cannot be reused for another source blob or head.
+            ctx.head="b"*40
+            with self.assertRaises(ValueError):prescreen_audits(ctx,signals,result_root)
+
+
 class LocalSourceContextTests(unittest.TestCase):
     def test_relative_resolution_is_unambiguous_and_scope_bound(self):
         from development_agent.local_context import relative_references

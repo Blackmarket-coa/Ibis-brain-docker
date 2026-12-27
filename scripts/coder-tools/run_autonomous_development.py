@@ -20,6 +20,7 @@ from run_staged_fbm import PublicSource, IMAGE, MODEL_PINS, frozen
 from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path, eligible_path,
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
 from development_agent.autonomous_schemas import response_format
+from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
 from development_agent.local_context import (relative_references, reference_to, eligible_row as context_row,
@@ -741,6 +742,42 @@ def pending_rows(rows,result_root,supported_prefixes):
     return sorted(selected,key=lambda r:r[:2])
 
 
+def prescreen_audits(ctx,audits,result_root):
+    """Inspect a bounded fresh shortlist without invoking the model.
+
+    Screen receipts are scheduler hints only; preparation still fetches and
+    verifies the selected source, and all original repair gates remain.
+    Existing started/admitted work is never replaced by lexical triage.
+    """
+    batch=audits[:SCREEN_BATCH];results=[]
+    for signal in batch:
+        root=result_root(signal["request"])
+        if (root/"started.json").exists() or (root/"plan.json").exists():return signal,results
+    for signal in batch:
+        started=time.monotonic();ctx.guard.check()
+        request=signal["request"];path=signal["evidence"]["path"];row=ctx.inventory[path];root=result_root(request)
+        require(eligible_path(path) and signal["evidence"]["blob"]==row["sha"],"audit screen scope")
+        private_dir(root);receipt_path=root/"audit-screen-v1.json"
+        identity={"request":request,"base_commit":ctx.head,"path":path,"blob":row["sha"],"screen_version":SCREEN_VERSION}
+        cached=receipt_path.exists()
+        if cached:
+            receipt=load(receipt_path)
+            require(all(receipt.get(k)==v for k,v in identity.items()) and re.fullmatch(r"[0-9a-f]{64}",receipt.get("source_sha256","")),"audit screen identity")
+        else:
+            raw=source_bytes(ctx.source,row,ctx.source_cache)
+            require(len(raw)==row["size"],"audit screen source size")
+            receipt={**identity,"source_sha256":digest(raw),"hints":screen_source(raw)}
+            frozen(receipt_path,encode(receipt).encode())
+        hints=receipt["hints"]
+        bounds={"callable_hints":8,"branch_hints":12,"fixture_complexity_hints":8}
+        require(type(hints) is dict and set(hints)=={"classification",*bounds} and
+                hints["classification"] in ("literal_only","callable_hint","unknown") and
+                all(type(hints[k]) is int and 0<=hints[k]<=limit for k,limit in bounds.items()),"audit screen hints")
+        results.append((signal,hints,time.monotonic()-started,cached))
+    candidates=[x for x in results if x[1]["classification"]!="literal_only"]
+    return (min(candidates,key=lambda x:screen_priority(x[1]))[0] if candidates else None),results
+
+
 def main():
     started=time.monotonic()
     os.umask(0o077)
@@ -807,10 +844,21 @@ def main():
             # source inspection regardless of the discovery backlog.
             work=selected[:1]
             audits=audit_candidates(inventory,set(rows),state,head)
+            screens=[];screened_out=0
             if audits:
-                signal=audits[0];request=signal["request"]
-                resolved[request]=(signal,audit_requirement(signal))
-                work.append((4,request,signal,result_root(request)))
+                # Avoid additional read dependencies ahead of queued owner
+                # work. Otherwise rank a small shortlist before inference.
+                signal=audits[0]
+                if not work:signal,screens=prescreen_audits(ctx,audits,result_root)
+                for excluded,hints,elapsed,_ in screens:
+                    if hints["classification"]!="literal_only":continue
+                    request=excluded["request"];root=result_root(request)
+                    summary(root,request,"audit_screened_out","Only primitive literal exports found; current BF harness requires callable exports. No defect conclusion.",elapsed,False,excluded)
+                    screened_out+=1
+                if signal:
+                    request=signal["request"]
+                    resolved[request]=(signal,audit_requirement(signal))
+                    work.append((4,request,signal,result_root(request)))
             verified=created_count=deferred_count=audit_count=audit_deferred=0
             for _,request,row,root in work:
                 guard.check();private_dir(root)
@@ -863,6 +911,8 @@ def main():
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "source_audit_prescreened":len(screens),"source_audit_screened_out":screened_out,
+            "source_audit_screen_cache_hits":sum(cached for _,_,_,cached in screens),
             "test_plan_deferrals":deferred_count,"source_audit_deferrals":audit_deferred,
             "source_audit_tasks_created":created_count,"triaged_without_inference":triaged,
             "inclusive_seconds":secs,"verified_repairs_per_hour":verified*3600/secs if secs else None,
