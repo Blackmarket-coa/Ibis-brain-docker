@@ -78,13 +78,37 @@ def literal_descriptor(value):
             and ("throws" not in value or value["throws"] in ("Error","TypeError","RangeError")))
 
 
-def fixture_descriptor(value):
+def response_descriptor(value):
+    """Bounded literal result alternatives; never executable mock code."""
     if literal_descriptor(value):return True
+    if type(value) is not dict:return False
+    if set(value)=={"sequence"}:
+        rows=value["sequence"]
+        return (type(rows) is list and 1<=len(rows)<=8 and
+                all(literal_descriptor(row) and "value" not in row for row in rows))
+    if set(value)=={"by_args"}:
+        rows=value["by_args"]
+        if type(rows) is not list or not 1<=len(rows)<=8:return False
+        seen=set()
+        for row in rows:
+            if (type(row) is not dict or set(row) not in ({"args","return"},{"args","throws"})
+                    or type(row["args"]) is not list or len(row["args"])>8
+                    or not literal_descriptor({k:v for k,v in row.items() if k!="args"})):
+                return False
+            key=encode(row["args"])
+            if key in seen:return False
+            seen.add(key)
+        return True
+    return False
+
+
+def fixture_descriptor(value):
+    if response_descriptor(value):return True
     # A factory may return one bounded object of literal member descriptors.
     # Nested factories and executable descriptors are not allowed.
     return (type(value) is dict and set(value)=={"return_object"}
             and type(value["return_object"]) is dict and 1<=len(value["return_object"])<=16
-            and all(fixture_name(k) and literal_descriptor(v) for k,v in value["return_object"].items()))
+            and all(fixture_name(k) and response_descriptor(v) for k,v in value["return_object"].items()))
 
 
 def callable_fixture(mocks,module,member):
@@ -152,7 +176,7 @@ def validate_tests(spec):
                         f"literal fixture member: case {case_id}, mock module #{module_index+1}, "
                         f"member #{member_index+1} (sorted keys); expected named member with exactly one "
                         "value, return or throws descriptor (throws: Error/TypeError/RangeError), "
-                        "or return_object with one level of literal members")
+                        "or return_object with one level of literal members; sequence/by_args allow 1-8 literal outcomes")
         globals_=row.get("globals",{})
         require(type(globals_) is dict and set(globals_)<={"browser","storage","fetch"} and
                 type(globals_.get("browser",False)) is bool,"literal browser fixture")
@@ -172,7 +196,7 @@ def validate_tests(spec):
         expected = row["expected"]
         require(type(expected) is dict, "test expectation")
         keys=set(expected)
-        require(keys in ({"return"},{"throws"},{"undefined"},{"at","equals"},{"textIncludes"},{"textExcludes"},{"call"}),
+        require(keys in ({"return"},{"throws"},{"undefined"},{"at","equals"},{"textIncludes"},{"textExcludes"},{"call"},{"call_sequence"}),
                 "bounded exact assertion")
         if keys=={"throws"}:
             require(expected["throws"] in ("Error","TypeError","RangeError"),"exception name")
@@ -187,13 +211,16 @@ def validate_tests(spec):
         elif keys in ({"textIncludes"},{"textExcludes"}):
             val=next(iter(expected.values()))
             require(type(val) is str and 0<len(val)<=500,"rendered text assertion")
-        elif keys=={"call"}:
-            call=expected["call"]
-            require(type(call) is dict and set(call)=={"module","member","args","count"}
+        elif keys in ({"call"},{"call_sequence"}):
+            ordered=keys=={"call_sequence"}
+            call=expected["call_sequence" if ordered else "call"]
+            require(type(call) is dict and set(call)==({"module","member","args"} if ordered else {"module","member","args","count"})
                     and type(call["module"]) is str and type(call["member"]) is str
-                    and type(call["args"]) is list and len(call["args"])<=8
-                    and type(call["count"]) is int and 0<=call["count"]<=20,
-                    f"bound call assertion: case {case_id}; exactly module/member strings, args array (0-8), count integer (0-20)")
+                    and type(call["args"]) is list and
+                    (len(call["args"])<=20 and all(type(args) is list and len(args)<=8 for args in call["args"]) if ordered
+                     else len(call["args"])<=8 and type(call["count"]) is int and 0<=call["count"]<=20),
+                    f"bound call assertion: case {case_id}; module/member strings, call args array (0-8) and count integer (0-20), "
+                    "or call_sequence args array of 0-20 argument arrays (0-8 each) without count")
             require(callable_fixture(mocks,call["module"],call["member"]) or
                     (call["module"]=="window.localStorage" and "storage" in globals_
                      and call["member"] in ("getItem","setItem","removeItem")) or
