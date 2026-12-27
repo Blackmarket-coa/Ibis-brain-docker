@@ -3,6 +3,7 @@
 Findings are evidence, not commands or authorization. A source audit may only
 create an owner queue item after a frozen baseline and test review pass.
 """
+import posixpath
 import re
 
 from .autonomous import ranked_paths, MAX_SOURCE, eligible_path
@@ -23,6 +24,41 @@ SENSITIVE_ISSUE = re.compile(r"(?i)(stripe connect.*(?:disburse|payout)|"
                              r"(?:disburse|payout).*stripe connect|"
                              r"reviewed by a lawyer)")
 AUDIT_PREFIX = "Investigate reproducible defects in pinned source "
+MAX_CONTRACT_TEST = 24000
+CONTRACT_LIMIT = 2
+CONTRACT_EXCERPT = 4000
+
+
+def related_tests(inventory, path):
+    """Bounded, exact-name lookup; neither a glob nor write authorization."""
+    if not eligible_path(path):return []
+    directory, filename=posixpath.split(path)
+    stem, extension=posixpath.splitext(filename)
+    rows=[]
+    for folder in (directory, directory+"/__tests__", directory+"/tests"):
+        for suffix in (".test", ".spec", ".unit.test", ".unit.spec"):
+            for ext in (extension, *[x for x in (".ts", ".tsx", ".js", ".jsx") if x!=extension]):
+                name=folder+"/"+stem+suffix+ext
+                row=inventory.get(name,{})
+                if (row.get("type")=="blob" and row.get("mode")=="100644"
+                        and type(row.get("size")) is int and 0<row["size"]<=MAX_CONTRACT_TEST
+                        and type(row.get("sha")) is str and HEAD.fullmatch(row["sha"])):
+                    rows.append(name)
+    return rows
+
+
+def test_imports_source(test_path, raw, source_path):
+    """Check a literal import reference, not the correctness of the test."""
+    source_stem=posixpath.splitext(source_path)[0]
+    for name in re.findall(r'''(?:\bfrom\s*|\b(?:require|import)\s*\(\s*)["']([^"'\n]+)["']''',raw.decode("utf-8")):
+        if name.startswith("./") or name.startswith("../"):
+            resolved=posixpath.normpath(posixpath.join(posixpath.dirname(test_path),name))
+        elif name.startswith("@/") and "/src/" in test_path:
+            resolved=posixpath.normpath(test_path.split("/src/",1)[0]+"/src/"+name[2:])
+        else:continue
+        if resolved in (source_path,source_stem) or (source_stem.endswith("/index") and resolved==source_stem[:-6]):
+            return True
+    return False
 
 
 def issue_triage(requirement):
@@ -110,8 +146,8 @@ def inspection_paths(reply, available):
 
 def audit_candidates(inventory, known_requests, state, head):
     # Stable, rotating coverage without an issue-specific recipe.
-    # Favor utility and model/storage/data modules, where reproducible behavior
-    # is more likely; hash rotation changes order on each source commit.
+    # Prefer modules with existing contract evidence, then bounded non-JSX
+    # modules. Access to tests is evidence only, not a new edit scope.
     rows=[]
     for path,row in inventory.items():
         if (not eligible_path(path) or not isinstance(row.get("size"),int)
@@ -128,5 +164,7 @@ def audit_candidates(inventory, known_requests, state, head):
         if re.search(r"/(?:index|types|constants)\.[jt]sx?$",path):priority+=4
         # Resume a pre-admission plan before selecting a fresh audit.
         pending=(state/(request+"-"+head+"-bf1")/"plan.json").is_file()
-        rows.append((not pending,priority,digest(encode([head,path]).encode()),signal))
-    return [r[-1] for r in sorted(rows,key=lambda r:r[:3])]
+        rows.append((not pending,not bool(related_tests(inventory,path)),
+                     not (path.endswith((".ts",".js")) and 600<=row["size"]<=16000),
+                     priority,digest(encode([head,path]).encode()),signal))
+    return [r[-1] for r in sorted(rows,key=lambda r:r[:-1])]

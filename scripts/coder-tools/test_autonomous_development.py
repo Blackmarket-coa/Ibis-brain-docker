@@ -635,6 +635,38 @@ class NavigationTests(unittest.TestCase):
             d=root/(signal["request"]+"-"+head+"-bf1");d.mkdir();(d/"summary.json").write_text("{}")
             self.assertEqual(audit_candidates({path:row},set(),root,head),[])
 
+    def test_audit_ranks_contract_backed_source_and_matches_test_imports(self):
+        from development_agent.work_navigation import audit_candidates, related_tests, test_imports_source
+        path="backend/src/utils/amount.ts";other="backend/src/utils/mapper.ts"
+        test="backend/src/utils/__tests__/amount.unit.spec.ts";unrelated="backend/src/other/__tests__/amount.unit.spec.ts"
+        sha=blob_sha(b"fixture");head="a"*40
+        inv={p:{"path":p,"type":"blob","mode":"100644","sha":sha,"size":1024} for p in (path,other,test,unrelated)}
+        self.assertEqual(related_tests(inv,path),[test])
+        self.assertTrue(test_imports_source(test,b'import {amount} from "../amount"',path))
+        self.assertTrue(test_imports_source(test,b'import {amount} from "@/utils/amount"',path))
+        self.assertFalse(test_imports_source(test,b'import {amount} from "../../other/amount"',path))
+        with tempfile.TemporaryDirectory() as tmp:
+            result=audit_candidates(inv,set(),Path(tmp),head)
+            self.assertEqual([s["evidence"]["path"] for s in result],[path,other])
+
+    def test_contract_evidence_is_frozen_verified_and_read_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import collect_contract_context, contract_context_for_plan
+        path="backend/src/utils/amount.ts";test="backend/src/utils/__tests__/amount.test.ts"
+        raw=b'import {amount} from "../amount"; it("preserves absolute amounts",()=>expect(amount(2)).toBe(2))'
+        inv={test:{"path":test,"type":"blob","mode":"100644","sha":blob_sha(raw),"size":len(raw)}}
+        ctx=SimpleNamespace(head="b"*40,source=SimpleNamespace(blob=Mock(return_value=raw)),guard=SimpleNamespace(check=Mock()))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            evidence,pin=collect_contract_context(ctx,root,path,inv,None,lambda:None)
+            self.assertEqual(evidence,[{"path":test,"excerpt":raw.decode()}])
+            plan={"base_commit":ctx.head,"path":path,"contract_context_sha256":pin}
+            self.assertEqual(contract_context_for_plan(root,plan,inv),evidence)
+            self.assertEqual(contract_context_for_plan(root,{"path":path},inv),[])
+            (root/"contract-test-0.txt").write_bytes(b"tampered")
+            with self.assertRaises((ValueError,RuntimeError)):contract_context_for_plan(root,plan,inv)
+
     def test_feature_export_preserves_surface(self):
         spec=AutonomousTests().spec()
         spec["cases"][0].update(export="newAmount",new_export=True)
@@ -681,12 +713,16 @@ class NavigationTests(unittest.TestCase):
             candidate=raw.replace(b"return x;",b"return Math.abs(x);")
             spec=AutonomousTests().spec()
             inv={path:{"path":path,"size":len(raw),"sha":blob_sha(raw),"type":"blob","mode":"100644"}}
+            test_path="backend/src/utils/amount.test.ts"
+            contract=b'import {amount} from "./amount"; it("preserves positive inputs",()=>expect(amount(3)).toBe(3))'
+            inv[test_path]={"path":test_path,"size":len(contract),"sha":blob_sha(contract),"type":"blob","mode":"100644"}
             signal=audit_signal(path,blob_sha(raw))
             class Source:
                 def ref(self,branch):return "b"*40
-                def blob(self,sha):return raw
+                def blob(self,sha):return {blob_sha(raw):raw,blob_sha(contract):contract}[sha]
             class Model:
                 def ask(self,d,role,prompt):
+                    assert test_path in prompt and "preserves positive inputs" in prompt
                     vals={"test-plan":{"requirement":"not valid","cases":[]},"test-plan-retry":spec,"test-review":{"approve":True,"reason":"fixture"},
                           "author":{"edits":[{"old":"return x;","new":"return Math.abs(x);"}]},"review":{"approve":True,"reason":"fixture"}}
                     v=vals[role]
@@ -699,6 +735,7 @@ class NavigationTests(unittest.TestCase):
                 guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=test)
             job=root/"audit";job.mkdir()
             plan=prepare(ctx,job,signal,audit_requirement(signal),inv)
+            self.assertEqual(plan["contract_context_sha256"],digest((job/"contract-context.json").read_bytes()))
             self.assertTrue((job/"plan-test-1/rejected.json").exists())
             self.assertNotIn(signal["request"],queue_rows(db))
             with self.assertRaises(ValueError):admit_audit(ctx,signal,job,{**plan,"test_sha256":"0"*64})
