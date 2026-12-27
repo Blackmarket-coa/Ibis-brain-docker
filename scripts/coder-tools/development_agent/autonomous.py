@@ -75,32 +75,34 @@ def validate_tests(spec):
     cases = spec["cases"]
     require(type(cases) is list and 3 <= len(cases) <= 12 and len(encode(spec)) <= 16000,
             "test plan size")
-    seen, distinct, red, preserve = set(), set(), 0, 0
+    seen, distinct, red, preserve = set(), {}, 0, 0
     for row in cases:
         required={"id","kind","export","args","expected"}
         require(type(row) is dict and required<=set(row) and set(row)<=required|{"mocks","globals","new_export"},
                 "test case schema")
         require(type(row.get("new_export",False)) is bool and
                 (not row.get("new_export") or row["kind"]=="red"),"new export only for red feature case")
-        name = row["id"]
-        require(type(name) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", name)
-                and name not in seen, "unique test name")
-        seen.add(name)
+        case_id = row["id"]
+        require(type(case_id) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", case_id)
+                and case_id not in seen, "unique test name")
+        seen.add(case_id)
         require(row["kind"] in ("red", "preserve") and type(row["export"]) is str
                 and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,100}", row["export"])
                 and row["export"] not in ("constructor", "prototype", "__proto__")
                 and type(row["args"]) is list and len(row["args"]) <= 8, "test case identity")
         mocks = row.get("mocks", {})
         require(type(mocks) is dict and len(mocks) <= 12, "bounded module fixtures")
-        for module, members in mocks.items():
+        for module_index, (module, members) in enumerate(sorted(mocks.items(), key=lambda item: str(item[0]))):
             require(type(module) is str and re.fullmatch(r"[@a-zA-Z0-9_./-]{1,160}", module)
                     and type(members) is dict and len(members) <= 24, "literal module fixture")
-            for name, descriptor in members.items():
+            for member_index, (name, descriptor) in enumerate(sorted(members.items(), key=lambda item: str(item[0]))):
                 require(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,100}", name)
                         and name not in ("constructor", "prototype", "__proto__")
                         and type(descriptor) is dict and set(descriptor) in ({"value"}, {"return"}, {"throws"})
                         and ("throws" not in descriptor or descriptor["throws"] in ("Error","TypeError","RangeError")),
-                        "literal fixture member")
+                        f"literal fixture member: case {case_id}, mock module #{module_index+1}, "
+                        f"member #{member_index+1} (sorted keys); expected named member with exactly one "
+                        "value, return or throws descriptor (throws: Error/TypeError/RangeError)")
         globals_=row.get("globals",{})
         require(type(globals_) is dict and set(globals_)<={"browser","storage"} and
                 type(globals_.get("browser",False)) is bool,"literal browser fixture")
@@ -112,8 +114,10 @@ def validate_tests(spec):
                     and type(st["deny"]) is list and len(st["deny"])<=3
                     and all(x in ("get","set","remove") for x in st["deny"]),"bounded storage fixture")
         key = encode([row["export"], row["args"], mocks,globals_])
-        require(key not in distinct, "duplicate test invocation")
-        distinct.add(key)
+        if key in distinct:
+            raise ValueError(f"duplicate test invocation: case {case_id} matches {distinct[key]}; "
+                             "change actual export, args, mocks or globals, not id/kind/expected")
+        distinct[key] = case_id
         expected = row["expected"]
         require(type(expected) is dict, "test expectation")
         keys=set(expected)
