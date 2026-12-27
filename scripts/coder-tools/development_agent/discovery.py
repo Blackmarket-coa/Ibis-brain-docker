@@ -79,7 +79,15 @@ def parse_config(value):
 
 class PublicGitHub:
     """Fixed-host, no redirect, read-only public repository transport."""
+    def __init__(self,cooldown=None):
+        self.cooldown=cooldown
+
     def get(self, repo, endpoint):
+        if self.cooldown is not None:return self.cooldown.call(self._get,repo,endpoint)
+        return self._get(repo,endpoint)
+
+    def _get(self, repo, endpoint):
+        from .source_reads import ReadThrottled, github_read_error
         require(repo_name(repo) and endpoint.startswith("/") and not endpoint.startswith("//"),
                 "approved repository path")
         conn = http.client.HTTPSConnection("api.github.com", timeout=20)
@@ -88,7 +96,10 @@ class PublicGitHub:
                 "User-Agent": "ibis-development-discovery", "Accept": "application/vnd.github+json"
             })
             response = conn.getresponse()
-            require(response.status == 200, "GitHub read unavailable")
+            if response.status != 200:
+                err=github_read_error(response,"GitHub read unavailable")
+                if self.cooldown is not None and isinstance(err,ReadThrottled):raise err
+                raise ValueError(str(err))
             raw = response.read(MAX_REPLY + 1)
             require(len(raw) <= MAX_REPLY, "GitHub response too large")
             return json.loads(raw)

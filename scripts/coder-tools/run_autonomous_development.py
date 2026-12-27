@@ -20,6 +20,7 @@ from run_staged_fbm import PublicSource, IMAGE, MODEL_PINS, frozen
 from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path,
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
 from development_agent.autonomous_schemas import response_format
+from development_agent.source_reads import CachedSource, SourceCooldown, ReadThrottled
 from development_agent.discovery import PublicGitHub, discover_parent, finding, valid_path, ACCEPTANCE
 from development_agent.work_navigation import (AUDIT_PREFIX, issue_triage, parse_audit, audit_requirement,
     audit_candidates, source_bytes, source_preview, inspection_paths)
@@ -99,6 +100,7 @@ class LocalModel:
         self.guard, self.state = guard, state
         self.proc = None
         self.requests=0
+        self.resume_navigation=None
     def start(self):
         if self.proc is not None:
             require(self.proc.poll() is None, "engine exited")
@@ -133,15 +135,25 @@ class LocalModel:
             return json.loads(raw)
         finally:c.close()
     def ask(self, directory, role, task):
-        self.start()
         self.guard.check()
-        require(not (directory/(role+".intent.json")).exists(), "uncertain prior request; never repeat")
         body={"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
               "temperature":0,"top_p":1,"max_tokens":LIMIT,"stream":False,"cache_prompt":False,
               # Constrain the test engineer's schema, not just JSON syntax.
               # Host-side object_response and role-specific validators remain mandatory.
               "response_format":response_format(role)}
-        seal(directory/(role+".intent.json"),body)
+        intent=directory/(role+".intent.json")
+        if intent.exists():
+            response=directory/(role+".response.json")
+            # Only a source-deferred navigation may replay its complete sealed
+            # result. No uncertain request, author, reviewer or test is reissued.
+            require(role=="navigate" and self.resume_navigation==directory and response.is_file(),
+                    "uncertain prior request; never repeat")
+            self.resume_navigation=None
+            require(load(intent)==body,"source-retry navigation intent changed")
+            return object_response(read(response))
+        self.start()
+        self.guard.check()
+        seal(intent,body)
         self.requests+=1
         # Check production/resource and pause controls during each generation.
         pool=concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -443,6 +455,10 @@ def handoff(ctx,root,signal,plan):
                             "candidate_diff":"".join(difflib.unified_diff(raw.decode().splitlines(True),candidate.decode().splitlines(True))),
                             "tests":spec,"actual_checks":result}))
                         ok=review_ok(review);reason=review["reason"]
+                except ReadThrottled:
+                    # A claimed operation is reconciled by the existing
+                    # uncertain-attempt recovery; never publish on stale head.
+                    raise
                 except (RuntimeError,ValueError,KeyError,TypeError) as exc:
                     reason=type(exc).__name__+": "+str(exc)[:400]
             if not claim["new_claim"] and (attempt/"artifact.ts").exists():
@@ -485,6 +501,36 @@ def harness_for_plan(plan, current, *legacy):
     raise ValueError("unknown frozen harness; reconcile without rebinding")
 
 
+def resumable_source_defer(root):
+    if (root/"plan.json").is_file():return True
+    intents=list(root.rglob("*.intent.json"))
+    return not intents or (intents==[root/"navigate.intent.json"] and
+            (root/"navigate.response.json").is_file() and not (root/"navigation.json").exists())
+
+
+def source_defer_event(exc,request=None):
+    print(encode({"stage":"BF","state":"deferred_source_rate_limit","request":request,
+                  "retry_after_epoch":exc.until,"status":exc.status,
+                  "production_modified":False,"deployment_authorized":False}),flush=True)
+
+
+def pending_rows(rows,result_root,supported_prefixes):
+    # Prioritize without fetching mutable issue bodies for unselected work.
+    # Selected issues are always checked live and triaged before model calls.
+    selected=[]
+    for request,row in sorted(rows.items()):
+        root=result_root(request);own=(root/"plan.json").is_file()
+        if (root/"summary.json").exists():continue
+        if row["admitted"]:
+            if own and row["status"] in ("queued","awaiting_review"):
+                selected.append((0,request,row,root))
+            continue
+        if row["status"]!="paused" or not row["instruction"].startswith(supported_prefixes):continue
+        selected.append((1 if own else 2 if row["instruction"].startswith(supported_prefixes[1]) else 3,
+                         request,row,root))
+    return sorted(selected,key=lambda r:r[:2])
+
+
 def main():
     started=time.monotonic()
     os.umask(0o077)
@@ -498,8 +544,12 @@ def main():
         owner=OwnerDevelopment(base/"owner-console/owner.sqlite",
              base/"ibis-ledger-setup.cE1ExqRG/service/sources.json",base/"owner-console/development-plans")
         discover_parent(owner.database,owner.policy,scope)
-        source,api=PublicSource(),PublicGitHub()
-        head=source.ref("main");commit=source.commit(head);tree=source.tree(commit["tree"]["sha"])
+        cooldown=SourceCooldown(state/"source-cooldown.json")
+        source,api=CachedSource(PublicSource(),state/"source-cache",cooldown),PublicGitHub(cooldown)
+        try:
+            head=source.ref("main");commit=source.commit(head);tree=source.tree(commit["tree"]["sha"])
+        except ReadThrottled as exc:
+            source_defer_event(exc);return
         require(tree["truncated"] is False and tree["sha"]==commit["tree"]["sha"],"complete pinned source tree")
         inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
         legacy_harness=(HERE/"autonomous_test.mjs").read_bytes()
@@ -531,31 +581,10 @@ def main():
             return data
         supported_prefixes=("Investigate open GitHub issue "+REPO+"#",
              "Review an unchecked planning item in "+REPO+"/",AUDIT_PREFIX)
-        # Cheap triage before any model asks. Never interpret an operator or
-        # cross-repository task as permission to modify unrelated FBM files.
+        # Triage selected work before any model asks. Never fetch every issue
+        # body merely to rank a cycle that can process at most one queued item.
         try:
-            for request,row in sorted(rows.items()):
-                root=result_root(request);own=(root/"plan.json").is_file()
-                if (root/"summary.json").exists():continue
-                if row["admitted"]:
-                    if own and row["status"] in ("queued","awaiting_review"):
-                        selected.append((0,request,row,root))
-                    continue
-                if row["status"]!="paused" or not row["instruction"].startswith(supported_prefixes):continue
-                if row["instruction"].startswith(supported_prefixes[0]) and len(resolved)<8:
-                    guard.check()
-                    try:signal,requirement=signal_data(row,api,source,inventory)
-                    except (RuntimeError,ValueError,KeyError,OSError):continue
-                    resolved[request]=(signal,requirement)
-                    category=issue_triage(requirement)
-                    if category:
-                        private_dir(root)
-                        summary(root,request,category,"scope triage; no code or owner setting changed",0)
-                        triaged+=1;continue
-                # Prefer concrete plan work over broad open issue requests.
-                selected.append((1 if own else 2 if row["instruction"].startswith(supported_prefixes[1]) else 3,
-                                 request,row,root))
-            selected.sort(key=lambda r:r[:2])
+            selected=pending_rows(rows,result_root,supported_prefixes)
             eligible=len(selected)
             # Resume existing work first; reserve one slot for proactive
             # source inspection regardless of the discovery backlog.
@@ -569,6 +598,12 @@ def main():
             for _,request,row,root in work:
                 guard.check();private_dir(root)
                 if not (root/"started.json").exists():seal(root/"started.json",{"epoch":time.time()})
+                model.resume_navigation=None
+                deferred=root/"source-deferred.json"
+                if deferred.exists():
+                    marker=load(deferred)
+                    require(marker["request"]==request and marker["base_commit"]==head,"source deferral binding")
+                    if resumable_source_defer(root):model.resume_navigation=root
                 created=False
                 try:
                     signal,requirement=resolved.get(request) or signal_data(row,api,source,inventory)
@@ -583,6 +618,15 @@ def main():
                         if signal["kind"]=="source-audit" and request not in queue_rows(owner.database):
                             created=admit_audit(ctx,signal,root,plan)
                         status=handoff(ctx,root,signal,plan);reason=None
+                except ReadThrottled as exc:
+                    guard.check()
+                    if resumable_source_defer(root):
+                        if not deferred.exists():seal(deferred,{"request":request,"base_commit":head,
+                            "retry_after_epoch":exc.until,"status":exc.status})
+                    else:
+                        summary(root,request,"blocked","source throttled during non-resumable preparation; evidence preserved",
+                                max(0,time.time()-load(root/"started.json")["epoch"]),created)
+                    source_defer_event(exc,request);break
                 except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
                     # No reset or automatic admission for an unsupported or failed task.
                     guard.check()
@@ -590,6 +634,8 @@ def main():
                 elapsed=max(0,time.time()-load(root/"started.json")["epoch"])
                 data=summary(root,request,status,reason,elapsed,created)
                 verified+=data["verified_repairs"];created_count+=int(created)
+        except ReadThrottled as exc:
+            source_defer_event(exc);return
         finally:model.close()
         guard.check()
         secs=time.monotonic()-started

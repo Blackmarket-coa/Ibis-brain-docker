@@ -19,6 +19,7 @@ from development_agent.owner import OwnerDevelopment
 from development_agent.review import DevelopmentReviewReader
 from development_agent.scheduler import digest
 from development_agent.staged import StagedDevelopment
+from development_agent.source_reads import github_read_error
 
 FBM = "0a5ddf18c240bb2591fe5c399c12a264c31a2d58"
 IMAGE = "sha256:340f0c05487d19429f42345c341296cbfc1f82b7929df607b1a1aa08cda6391c"
@@ -48,7 +49,7 @@ class PublicSource(GitHubDraftAPI):
             conn.request("GET", "/repos/"+REPO+endpoint,
                          headers={"User-Agent":"ibis-private-staging","Accept":"application/vnd.github+json"})
             response = conn.getresponse()
-            require(response.status == 200, "FBM source retrieval failed: "+str(response.status))
+            if response.status != 200:raise github_read_error(response,"FBM source retrieval failed")
             raw = response.read(MAX_REPLY+1)
             require(len(raw)<=MAX_REPLY, "oversized GitHub response")
             return json.loads(raw)
