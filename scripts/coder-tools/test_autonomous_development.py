@@ -21,8 +21,25 @@ class AutonomousTests(unittest.TestCase):
     def test_scope(self):
         self.assertTrue(eligible_path("vendor-panel/src/utils/amount.ts"))
         for p in ("../backend/src/a.ts","backend/src/payments/a.ts","backend/src/auth.ts",
-                  "vendor-panel/src/.env.ts",".github/workflows/x.js","backend/src/x.test.ts"):
+                  "vendor-panel/src/.env.ts",".github/workflows/x.js","backend/src/x.test.ts",
+                  "backend/src/lib/oidc-mxid.ts","backend/src/api/entitlements/access.ts",
+                  "admin-panel/src/lib/register-or-sign-in.ts","backend/src/api/admin/collective/resolve-escrow/route.ts",
+                  "backend/src/api/admin/vendor-hype/oracle-keys/rotate/route.ts","backend/src/api/middlewares/embed-key.ts",
+                  "backend/src/lib/commission.ts","backend/src/lib/settlements.ts"):
             self.assertFalse(eligible_path(p),p)
+        self.assertTrue(eligible_path("storefront/src/lib/assortment.ts"))
+
+    def test_identity_scope_rechecked_on_frozen_plan_handoff(self):
+        from run_autonomous_development import admit_audit,handoff
+        from development_agent.work_navigation import audit_candidates
+        path="backend/src/lib/oidc-mxid.ts"
+        inv={path:{"path":path,"sha":blob_sha(b"export const x=1"),"size":16}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertEqual(audit_candidates(inv,set(),root,"a"*40),[])
+            for f in (lambda:admit_audit(None,{"request":"historical"},root,{"path":path}),
+                      lambda:handoff(None,root,{"request":"historical"},{"path":path})):
+                with self.assertRaisesRegex(ValueError,"outside current worker scope"):f()
     def test_rank_and_select(self):
         rows=[{"path":p,"size":100,"type":"blob","mode":"100644"} for p in
               ("backend/src/utils/amount.ts","backend/src/security/amount.ts","backend/src/other.ts")]
@@ -174,7 +191,7 @@ class TestPlanFeedbackTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from development_agent.work_navigation import audit_signal, audit_requirement
-        from run_autonomous_development import prepare
+        from run_autonomous_development import prepare,TestPlanDeferred
         from development_agent.fedora import load
 
         raw=b"export function amount(x: number) { return x; }"
@@ -199,7 +216,7 @@ class TestPlanFeedbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("run_autonomous_development.queue_rows",return_value={}):
             root=Path(tmp)
             if second is None:
-                with self.assertRaisesRegex(ValueError,"test engineer deferred"):
+                with self.assertRaisesRegex(TestPlanDeferred,"test engineer deferred"):
                     prepare(ctx,root,signal,audit_requirement(signal),inv)
                 self.assertFalse((root/"plan-test-1/rejected.json").exists())
                 self.assertEqual([role for role,prompt in prompts],["test-plan"])

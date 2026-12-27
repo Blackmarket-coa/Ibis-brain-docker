@@ -13,7 +13,10 @@ from .scheduler import encode, digest
 
 PREFIXES = ("storefront/src/", "backend/src/", "vendor-panel/src/", "admin-panel/src/")
 SENSITIVE = re.compile(r"auth|session|password|credential|secret|token|payment|stripe|checkout|"
-                       r"wallet|permission|security|migration|blackmask|payout|disbursement|financial|hawala|legal|identity|\.env|\.test\.|\.spec\.", re.I)
+                       r"wallet|permission|security|migration|blackmask|payout|disbursement|financial|hawala|legal|identity|"
+                       r"oidc|mxid|entitlement|saml|rbac|access[-_]?control|sign[-_]?in|sign[-_]?up|log[-_]?in|log[-_]?out|"
+                       r"escrow|settlement|ledger|commission|refund|billing|oracle[-_]?keys?|embed[-_]?keys?|"
+                       r"(?:^|[/_.-])(?:sso|acl|cors|middlewares?)(?:$|[/_.-])|\.env|\.test\.|\.spec\.", re.I)
 MAX_SOURCE = 48000
 
 
