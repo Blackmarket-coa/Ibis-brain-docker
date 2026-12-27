@@ -19,6 +19,7 @@ from run_discovered_fbm import discovery_scope, private_dir
 from run_staged_fbm import PublicSource, IMAGE, MODEL_PINS, frozen
 from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path,
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
+from development_agent.autonomous_schemas import response_format
 from development_agent.discovery import PublicGitHub, discover_parent, finding, valid_path, ACCEPTANCE
 from development_agent.work_navigation import (AUDIT_PREFIX, issue_triage, parse_audit, audit_requirement,
     audit_candidates, source_bytes, source_preview, inspection_paths)
@@ -137,10 +138,9 @@ class LocalModel:
         require(not (directory/(role+".intent.json")).exists(), "uncertain prior request; never repeat")
         body={"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
               "temperature":0,"top_p":1,"max_tokens":LIMIT,"stream":False,"cache_prompt":False,
-              # Grammar-constrain generation; prompting alone can emit reasoning
-              # prose even when the engine has reasoning disabled. Host-side
-              # object_response and role-specific validators remain mandatory.
-              "response_format":{"type":"json_object"}}
+              # Constrain the test engineer's schema, not just JSON syntax.
+              # Host-side object_response and role-specific validators remain mandatory.
+              "response_format":response_format(role)}
         seal(directory/(role+".intent.json"),body)
         self.requests+=1
         # Check production/resource and pause controls during each generation.

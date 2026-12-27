@@ -78,6 +78,7 @@ class ModelTransportTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from run_autonomous_development import LocalModel
+        from development_agent.autonomous_schemas import response_format
         roles = ("navigate", "select", "test-plan", "test-plan-retry",
                  "test-review", "author", "review")
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,7 +92,7 @@ class ModelTransportTests(unittest.TestCase):
                 packet = json.loads(body)
                 self.assertEqual(method, "POST")
                 self.assertEqual(path, "/v1/chat/completions")
-                self.assertEqual(packet["response_format"], {"type": "json_object"})
+                self.assertEqual(packet["response_format"], response_format(role))
                 self.assertFalse(packet["stream"])
                 self.assertNotIn("tools", packet)
                 return {"choices": [{"finish_reason": "stop",
@@ -100,7 +101,7 @@ class ModelTransportTests(unittest.TestCase):
             for role in roles:
                 self.assertEqual(model.ask(root, role, "fixture"), {"ok": True})
                 intent = json.loads((root / (role + ".intent.json")).read_text())
-                self.assertEqual(intent["response_format"], {"type": "json_object"})
+                self.assertEqual(intent["response_format"], response_format(role))
                 self.assertTrue((root / (role + ".response.json")).is_file())
             self.assertEqual(model.requests, len(roles))
             model.close.assert_not_called()
@@ -126,6 +127,46 @@ class ModelTransportTests(unittest.TestCase):
                 model.ask(root, "navigate", "fixture")
             self.assertEqual(model.requests, 1)
             model.http.assert_called_once()
+
+
+class PlanStructureTests(unittest.TestCase):
+    def test_plans_and_deferrals_use_closed_role_specific_schema(self):
+        from development_agent.autonomous_schemas import response_format
+        packet=response_format("test-plan")
+        self.assertEqual(packet,response_format("test-plan-retry"))
+        self.assertEqual(packet["type"],"json_schema")
+        branches=packet["json_schema"]["schema"]["anyOf"]
+        plan,deferral=branches
+        self.assertFalse(plan["additionalProperties"])
+        self.assertFalse(deferral["additionalProperties"])
+        self.assertEqual(set(deferral["required"]),{"unsupported"})
+        self.assertEqual(deferral["properties"]["unsupported"]["type"],"string")
+        cases=plan["properties"]["cases"]
+        self.assertEqual((cases["minItems"],cases["maxItems"]),(3,12))
+        case=cases["items"]
+        self.assertFalse(case["additionalProperties"])
+        self.assertEqual(set(case["required"]),{"id","kind","export","args","expected"})
+        self.assertEqual(case["properties"]["kind"]["enum"],["red","preserve"])
+        self.assertEqual(case["properties"]["args"]["type"],"array")
+        self.assertEqual(case["properties"]["args"]["maxItems"],8)
+        expected=case["properties"]["expected"]["anyOf"]
+        self.assertEqual({frozenset(b["required"]) for b in expected},
+                         {frozenset(k) for k in (("return",),("throws",),("undefined",),
+                         ("at","equals"),("textIncludes",),("textExcludes",),("call",))})
+        self.assertTrue(all(not b["additionalProperties"] for b in expected))
+        self.assertEqual(response_format("navigate"),{"type":"json_object"})
+
+    def test_semantic_validator_still_rejects_shape_valid_bad_plans(self):
+        from copy import deepcopy
+        valid=AutonomousTests().spec()
+        bad=deepcopy(valid)
+        bad["cases"][1]["args"]=bad["cases"][0]["args"]
+        with self.assertRaisesRegex(ValueError,"duplicate test invocation"):
+            validate_tests(bad)
+        bad=deepcopy(valid)
+        bad["cases"][0]["expected"]={"call":{"module":"./client","member":"read","args":[],"count":1}}
+        with self.assertRaisesRegex(ValueError,"bound call assertion"):
+            validate_tests(bad)
 
 
 class TestPlanFeedbackTests(unittest.TestCase):
