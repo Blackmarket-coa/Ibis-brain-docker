@@ -20,6 +20,7 @@ from run_staged_fbm import PublicSource, IMAGE, MODEL_PINS, frozen
 from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_response, select_path, eligible_path,
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
 from development_agent.autonomous_schemas import response_format
+from development_agent import plan_decomposition as decomposition
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -778,6 +779,61 @@ def prescreen_audits(ctx,audits,result_root):
     return (min(candidates,key=lambda x:screen_priority(x[1]))[0] if candidates else None),results
 
 
+
+def run_decomposition(ctx, api, choice):
+    """One read-only planning pass; not an admission or a repair retry."""
+    _, _, request, row, directory = choice
+    ctx.guard.check();private_dir(directory)
+    started=time.monotonic()
+    try:
+        current_row(ctx.owner,request,"paused",False)
+        signal,requirement=signal_data(row,api,ctx.source,ctx.inventory)
+        require(signal["kind"]=="plan","decomposition plan identity")
+        evidence_path=directory/"snapshot.json"
+        if evidence_path.exists():
+            evidence=load(evidence_path)
+            require(evidence["parent_request"]==request and evidence["base_commit"]==ctx.head
+                    and evidence["requirement"]==requirement and evidence["plan_path"]==signal["evidence"]["path"]
+                    and evidence["item_sha256"]==signal["evidence"]["item_sha256"]
+                    and evidence["plan_blob"]==ctx.inventory[evidence["plan_path"]]["sha"],"decomposition snapshot binding")
+        else:
+            evidence=decomposition.snapshot(ctx,signal,requirement)
+            seal(evidence_path,evidence)
+        current_row(ctx.owner,request,"paused",False);ctx.guard.check()
+        task=decomposition.prompt(evidence)
+        intent=directory/"decompose.intent.json"
+        response=directory/"decompose.response.json"
+        if intent.exists():
+            # Never reissue a possibly completed inference. Recover only its
+            # exact sealed response. This does not reopen the BF repair.
+            require(response.is_file() and load(intent)["messages"][-1]=={"role":"user","content":task},
+                    "uncertain prior decomposition; never repeat")
+            reply=object_response(read(response))
+        else:
+            require(not response.exists(),"orphaned decomposition response")
+            reply=ctx.model.ask(directory,"decompose",task)
+        current_row(ctx.owner,request,"paused",False);ctx.guard.check()
+        require(ctx.source.ref("main")==ctx.head,"decomposition head changed")
+        proposal=decomposition.record(directory,evidence,reply)
+        status="plan_decomposed";reason=proposal["disposition"]
+        steps=len(proposal["steps"])
+        capability_gaps=sum(x["capability"]!="single_module" for x in proposal["steps"])
+    except ReadThrottled:
+        # The frozen response/snapshot can be resumed without repeating inference.
+        raise
+    except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
+        ctx.guard.check()
+        status="plan_decomposition_deferred";reason=type(exc).__name__+": "+str(exc)[:400]
+        steps=capability_gaps=0
+    data={"stage":"BF","state":status,"parent_request":request,"base_commit":ctx.head,
+          "reason":reason,"proposal_steps":steps,"capability_gaps":capability_gaps,
+          "verified_repairs":0,"queue_modified":False,"github_writes":False,
+          "production_modified":False,"deployment_authorized":False,
+          "inclusive_seconds":time.monotonic()-started}
+    seal(directory/"summary.json",data);print(encode(data),flush=True)
+    return data
+
+
 def main():
     started=time.monotonic()
     os.umask(0o077)
@@ -844,8 +900,16 @@ def main():
             # source inspection regardless of the discovery backlog.
             work=selected[:1]
             audits=audit_candidates(inventory,set(rows),state,head)
-            screens=[];screened_out=0
-            if audits:
+            screens=[];screened_out=0;decomposition_result=None
+            # Only when the existing queue is exhausted, and never displace the
+            # next resumable audit. Spend one cycle on approved plan decomposition
+            # instead of another speculative source audit.
+            active_audit=any((result_root(a["request"])/"started.json").exists()
+                             or (result_root(a["request"])/"plan.json").exists() for a in audits[:1])
+            choice=decomposition.choose(ctx,rows,result_root) if not work and not active_audit else None
+            if choice is not None:
+                decomposition_result=run_decomposition(ctx,api,choice)
+            elif audits:
                 # Avoid additional read dependencies ahead of queued owner
                 # work. Otherwise rank a small shortlist before inference.
                 signal=audits[0]
@@ -911,6 +975,11 @@ def main():
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "plan_decomposition_attempts":int(decomposition_result is not None),
+            "plan_decomposition_completed":int(decomposition_result is not None and decomposition_result["state"]=="plan_decomposed"),
+            "plan_decomposition_proposals":int(decomposition_result is not None and decomposition_result["proposal_steps"]>0),
+            "plan_proposed_steps":decomposition_result["proposal_steps"] if decomposition_result else 0,
+            "plan_capability_gaps":decomposition_result["capability_gaps"] if decomposition_result else 0,
             "source_audit_prescreened":len(screens),"source_audit_screened_out":screened_out,
             "source_audit_screen_cache_hits":sum(cached for _,_,_,cached in screens),
             "test_plan_deferrals":deferred_count,"source_audit_deferrals":audit_deferred,

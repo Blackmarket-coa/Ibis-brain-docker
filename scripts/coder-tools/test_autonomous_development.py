@@ -926,3 +926,151 @@ class NavigationTests(unittest.TestCase):
             self.assertFalse(admit_audit(ctx,signal,job,plan))
             self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
             self.assertEqual(owner.review_artifact(signal["request"],path),candidate)
+
+
+
+class PlanDecompositionTests(unittest.TestCase):
+    def fixture(self, root):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from development_agent.plan_decomposition import PREFIX
+        from development_agent.fedora import seal
+        path="FEATURE_BUILD_PLAN.md"
+        item="U2. Reuse product suggestions for character creation."
+        historical="A3. Historical product selector."
+        doc=("# Current\n[Canonical](docs/PORTAL.md) [External](https://example.invalid/evil.md)\n"
+             "- [ ] "+item+"\n# Historical (superseded)\n- [ ] "+historical+"\n").encode()
+        source_path="storefront/src/lib/product-suggestions.ts"
+        source=b"export function productSuggestions() { return []; }\n"
+        files={path:doc,"docs/PORTAL.md":b"# Canonical\nReuse suggestions for character creation.\n",
+               source_path:source,"backend/src/payment/product-suggestions.ts":source}
+        inv={p:{"path":p,"type":"blob","mode":"100644","sha":blob_sha(v),"size":len(v)} for p,v in files.items()}
+        rows={}
+        for line in (historical,item):
+            h=digest(line.encode())
+            signal=finding(REPO,"plan",[path,h],PREFIX+path+" (item SHA256 "+h+").","low",{})
+            rid=signal["request"];rows[rid]={**signal,"status":"paused","admitted":False}
+            d=root/rid;d.mkdir();seal(d/"summary.json",{"request":rid,"base_commit":"a"*40,
+                "state":"blocked","verified_repairs":0})
+        repo=SimpleNamespace(blob=Mock(side_effect={blob_sha(v):v for v in files.values()}.__getitem__),ref=Mock(return_value="a"*40))
+        ctx=SimpleNamespace(head="a"*40,inventory=inv,source=repo,guard=Mock(),source_cache={},
+                            owner=SimpleNamespace(database="readonly"),model=Mock())
+        return ctx,rows,lambda r:root/r,source_path,item
+
+    def test_order_pinned_context_and_read_only_receipt(self):
+        from development_agent import plan_decomposition as d
+        from development_agent.fedora import load
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=self.fixture(Path(tmp))
+            choice=d.choose(ctx,rows,root)
+            self.assertEqual(choice[1],digest(item.encode()))
+            prior=(root(choice[2])/"summary.json").read_bytes()
+            ctx.model.ask.return_value={"disposition":"proposed","reason":"source evidence is partial",
+              "steps":[{"title":"Review suggestion output","capability":"single_module","path":path,
+                        "source_quote":"export function productSuggestions()","acceptance":"observable suggestion output","depends_on":[]},
+                       {"title":"Validate portal journey","capability":"integration","path":None,
+                        "source_quote":None,"acceptance":"staging journey checks","depends_on":[0]}]}
+            with patch("run_autonomous_development.queue_rows",return_value=rows), \
+                 patch("run_autonomous_development.create_followup") as create, \
+                 patch("run_autonomous_development.handoff") as handoff:
+                result=run_decomposition(ctx,None,choice)
+                create.assert_not_called();handoff.assert_not_called()
+            self.assertEqual(result["state"],"plan_decomposed")
+            self.assertEqual(result["proposal_steps"],2);self.assertEqual(result["capability_gaps"],1)
+            self.assertEqual(result["verified_repairs"],0)
+            evidence=load(choice[4]/"snapshot.json");proposal=load(choice[4]/"proposal.json")
+            self.assertEqual(set(evidence["linked_guidance"]),{"docs/PORTAL.md"})
+            self.assertEqual(set(evidence["source_evidence"]),{path})
+            self.assertEqual(proposal["snapshot_sha256"],digest(encode(evidence).encode()))
+            self.assertFalse(proposal["execution_authorized"]);self.assertFalse(proposal["queue_modified"])
+            self.assertEqual((root(choice[2])/"summary.json").read_bytes(),prior)
+            self.assertNotEqual(d.choose(ctx,rows,root)[2],choice[2])
+
+    def test_scope_quotes_dependencies_and_non_proposals(self):
+        from copy import deepcopy
+        from development_agent import plan_decomposition as d
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=self.fixture(Path(tmp))
+            choice=d.choose(ctx,rows,root)
+            signal,requirement=signal_data(choice[3],None,ctx.source,ctx.inventory)
+            evidence=d.snapshot(ctx,signal,requirement)
+            good={"disposition":"proposed","reason":"bounded proposal","steps":[
+                {"title":"Check output","capability":"single_module","path":path,
+                 "source_quote":"export function productSuggestions()","acceptance":"observable","depends_on":[]}]}
+            self.assertEqual(d.validate(good,evidence),good)
+            for change in ({"path":"backend/src/payment/product-suggestions.ts"},
+                           {"path":"storefront/src/lib/not-inspected.ts"},{"source_quote":"invented evidence here"},
+                           {"depends_on":[0]},{"depends_on":[False]},{"capability":"integration"},
+                           {"command":"touch production"}):
+                bad=deepcopy(good);bad["steps"][0].update(change)
+                with self.assertRaises((ValueError,RuntimeError)):d.validate(bad,evidence)
+            for disposition in ("possible_existing_behavior","historical_or_superseded","insufficient_evidence"):
+                self.assertEqual(d.validate({"disposition":disposition,"reason":"not verified","steps":[]},evidence)["steps"],[])
+                bad=deepcopy(good);bad["disposition"]=disposition
+                with self.assertRaises((ValueError,RuntimeError)):d.validate(bad,evidence)
+
+    def test_admitted_and_successful_or_already_planned_tasks_are_excluded(self):
+        from development_agent import plan_decomposition as d
+        from development_agent.fedora import seal
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=self.fixture(Path(tmp))
+            first=d.choose(ctx,rows,root)
+            rows[first[2]]["admitted"]=True
+            second=d.choose(ctx,rows,root)
+            self.assertNotEqual(first[2],second[2])
+            seal(root(second[2])/"plan.json",{})
+            self.assertIsNone(d.choose(ctx,rows,root))
+
+    def test_uncertain_inference_is_not_repeated(self):
+        from development_agent import plan_decomposition as d
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=self.fixture(Path(tmp));choice=d.choose(ctx,rows,root)
+            choice[4].mkdir(mode=0o700)
+            signal,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+            seal(choice[4]/"snapshot.json",d.snapshot(ctx,signal,req))
+            seal(choice[4]/"decompose.intent.json",{"messages":[]})
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_decomposition(ctx,None,choice)
+            ctx.model.ask.assert_not_called()
+            self.assertEqual(result["state"],"plan_decomposition_deferred")
+            self.assertIn("never repeat",result["reason"])
+            self.assertFalse((choice[4]/"proposal.json").exists())
+
+    def test_recover_complete_sealed_response_without_inference(self):
+        from development_agent import plan_decomposition as d
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=self.fixture(Path(tmp));choice=d.choose(ctx,rows,root)
+            choice[4].mkdir(mode=0o700)
+            signal,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+            evidence=d.snapshot(ctx,signal,req);seal(choice[4]/"snapshot.json",evidence)
+            seal(choice[4]/"decompose.intent.json",{"messages":[{"role":"user","content":d.prompt(evidence)}]})
+            reply={"disposition":"insufficient_evidence","reason":"not enough context","steps":[]}
+            seal(choice[4]/"decompose.response.json",{"choices":[{"finish_reason":"stop","message":{"content":encode(reply)}}]})
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_decomposition(ctx,None,choice)
+            ctx.model.ask.assert_not_called()
+            self.assertEqual(result["state"],"plan_decomposed");self.assertEqual(result["proposal_steps"],0)
+
+    def test_head_change_prevents_proposal_and_schema_is_constrained(self):
+        from development_agent import plan_decomposition as d
+        from development_agent.autonomous_schemas import response_format
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        self.assertEqual(response_format("decompose")["type"],"json_schema")
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=self.fixture(Path(tmp));choice=d.choose(ctx,rows,root)
+            ctx.model.ask.return_value={"disposition":"insufficient_evidence","reason":"need more data","steps":[]}
+            ctx.source.ref.return_value="b"*40
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_decomposition(ctx,None,choice)
+            self.assertEqual(result["state"],"plan_decomposition_deferred")
+            self.assertIn("head changed",result["reason"])
+            self.assertFalse((choice[4]/"proposal.json").exists())
