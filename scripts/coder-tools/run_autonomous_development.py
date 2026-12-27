@@ -240,7 +240,11 @@ def prepare(ctx, root, signal, requirement, inventory):
              for i,p in enumerate(inspect)]})
         selection=ctx.model.ask(root,"select", "Choose ONE inspected file for a reproducible "
             "defect or a narrow local feature in this discovery. Testable scope: exported functions/components "
-            "taking JSON arguments, literal mocked imports, JSX result projections or localStorage fixtures. "
+            "taking JSON arguments, literal mocked imports (including one-level factory-returned methods), "
+            "JSX result projections, localStorage or synthetic GET fixtures. "
+            "JSON arguments cannot contain callable methods, request/response objects or injected service resolvers. "
+            "Do not select code that requires these unsupported interfaces to exercise the behavior. "
+            "No security, payment, identity, permissions or production changes. "
             "A feature may add one export to an existing module if required by the plan. "
             "Do not infer unrelated requirements. If no plausible source return null. "
             'Return {"path":path-or-null,"reason":"..."}.'+"\nRequirement:\n"+requirement+
@@ -253,12 +257,14 @@ def prepare(ctx, root, signal, requirement, inventory):
     check();ctx.guard.check()
     prompt=("Act as test engineer, NOT implementer. Derive one narrow requirement supported by the discovery and source. "
        "Do not propose a patch. Write 3 to 12 cases, at least one reproducible red test and two passing preservation controls. "
+       "Use the smallest meaningful test plan and keep the serialized JSON under 16000 characters. "
        "Every case must use a distinct invocation: the combination of export, args, mocks and globals must be unique. "
        "Different IDs, kind labels, expected values or result projections do NOT make an invocation distinct. "
        "Vary meaningful inputs or fixtures, not arbitrary values just to avoid duplication. "
        "If no defensible local behavior can be tested, return exactly {\"unsupported\":\"specific reason\"} "
        "with a nonempty reason STRING of at most 1000 characters, not a boolean, object or array. "
-       "No invented defects, real dependencies, browser, timers, filesystem or mock code. "
+       "No invented defects, real dependencies, real browser, timers, filesystem or mock code. "
+       "No security, payment, identity, permissions or production changes. "
        'Return {"requirement":"specific bounded behavior","cases":[{"id":"name","kind":"red or preserve",'
        '"export":"functionName","args":[JSON values],"expected":{"return":JSON value}}]}. '
        'Other expectation shapes: {"throws":"Error"} (or TypeError/RangeError), {"undefined":true}, '
@@ -271,7 +277,15 @@ def prepare(ctx, root, signal, requirement, inventory):
        "Never put a bare literal, source code, function, or multiple descriptor keys in place of a descriptor. "
        'A factory that returns an object with callable members can use exactly one return_object descriptor: '
        '{"createLogger":{"return_object":{"warn":{"return":null},"info":{"return":null}}}}. '
-       'Use only one level of literal members, no nested factories; call assertion member can be "createLogger.warn". '
+       'Use only one level of literal members, no nested factories; call assertion member must be qualified, e.g. "createLogger.warn". '
+       'A complete same-case mock and call example for source that invokes a default import as a factory and then calls its read method: '
+       '{"mocks":{"./client":{"default":{"return_object":{"read":{"return":3}}}}},'
+       '"expected":{"call":{"module":"./client","member":"default.read","args":["x"],"count":1}}}. '
+       'Objects under value or return are literal JSON data, not recursively interpreted as fixture descriptors. '
+       'Call assertion module/member must bind a callable fixture in that same case, not an unqualified method of a returned object. '
+       'Use return_object only if the actual source invokes that fixture as a factory. '
+       'JSON arguments cannot contain callable methods, dependency injection resolvers or framework request/response objects. '
+       'If those are needed for the behavior, defer rather than inventing an import or fixture. '
        "Use only runtime imports as written in the pinned source and named accessed exports; if unsupported, defer. "
        "Every accessed runtime import/member needs a literal fixture. Async resolved calls supported; JSX is projected, not browser mounted. "
        'Optional "globals":{"browser":true,"storage":{"initial":{"key":"value"},"deny":["get","set","remove"]}}; '

@@ -121,8 +121,12 @@ def validate_tests(spec):
             and type(spec["requirement"]) is str and 1 <= len(spec["requirement"]) <= 1200,
             "test plan schema")
     cases = spec["cases"]
-    require(type(cases) is list and 3 <= len(cases) <= 12 and len(encode(spec)) <= 16000,
-            "test plan size")
+    require(type(cases) is list, "test plan size: cases must be an array of 3 to 12 cases")
+    require(3 <= len(cases) <= 12,
+            f"test plan size: actual {len(cases)} cases; require 3 to 12, including 1 red and 2 preservation checks")
+    size=len(encode(spec))
+    require(size <= 16000,
+            f"test plan size: actual {size} serialized characters; maximum 16000. Use fewer meaningful cases and minimal fixtures")
     seen, distinct, red, preserve = set(), {}, 0, 0
     for row in cases:
         required={"id","kind","export","args","expected"}
@@ -178,7 +182,8 @@ def validate_tests(spec):
             path=expected["at"]
             require(type(path) is list and 1<=len(path)<=12 and all(
                 (type(n) is str and 0<len(n)<=100 and n not in ("__proto__","constructor","prototype")) or
-                (type(n) is int and 0<=n<=1000) for n in path),"bounded result projection")
+                (type(n) is int and 0<=n<=1000) for n in path),
+                f"bounded result projection: case {case_id}; at must be an array of 1-12 safe property names or integer indices 0-1000, not a dotted string or empty path")
         elif keys in ({"textIncludes"},{"textExcludes"}):
             val=next(iter(expected.values()))
             require(type(val) is str and 0<len(val)<=500,"rendered text assertion")
@@ -187,12 +192,16 @@ def validate_tests(spec):
             require(type(call) is dict and set(call)=={"module","member","args","count"}
                     and type(call["module"]) is str and type(call["member"]) is str
                     and type(call["args"]) is list and len(call["args"])<=8
-                    and type(call["count"]) is int and 0<=call["count"]<=20
-                    and (callable_fixture(mocks,call["module"],call["member"]) or
-                         (call["module"]=="window.localStorage" and "storage" in globals_
-                          and call["member"] in ("getItem","setItem","removeItem")) or
-                         (call["module"]=="global.fetch" and "fetch" in globals_
-                          and call["member"]=="request")),"bound call assertion")
+                    and type(call["count"]) is int and 0<=call["count"]<=20,
+                    f"bound call assertion: case {case_id}; exactly module/member strings, args array (0-8), count integer (0-20)")
+            require(callable_fixture(mocks,call["module"],call["member"]) or
+                    (call["module"]=="window.localStorage" and "storage" in globals_
+                     and call["member"] in ("getItem","setItem","removeItem")) or
+                    (call["module"]=="global.fetch" and "fetch" in globals_
+                     and call["member"]=="request"),
+                    f"bound call assertion: case {case_id}; target must bind an exact callable in this case's mocks or supported globals. "
+                    "For a factory use return_object, with member factory.method (e.g. default.read). "
+                    "A nested object inside return is literal data, not callable methods. Defer if the actual source needs unsupported runtime objects")
         red += row["kind"] == "red"
         preserve += row["kind"] == "preserve"
     require(red >= 1 and preserve >= 2, "red plus two preservation controls required")
