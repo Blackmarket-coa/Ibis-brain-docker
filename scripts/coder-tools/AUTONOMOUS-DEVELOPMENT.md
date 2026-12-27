@@ -7,8 +7,10 @@ unchecked plan items from the approved discovery parent, ranks the exact current
 repository source inventory, lets Qwen4 inspect up to four exact blobs, and
 selects a write target only from inspected source. Plan context includes nearby
 headings, and recognized operator/legal/payment and cross-repository issues are deferred
-without inference. One slot each cycle is reserved for proactively inspecting
-source for a reproducible defect, including when a planning backlog exists. It is not a
+without inference. One slot each cycle is normally reserved for proactively inspecting
+source for a reproducible defect, including when a planning backlog exists.
+When the executable queue is exhausted, read-only plan decomposition can take
+that slot instead (see below). It is not a
 finite-choice system. There are no host-authored solutions or reference patches.
 
 For each selected one-file subtask:
@@ -88,3 +90,44 @@ The initial BE run completed with three planner deferrals and zero verified
 repairs. That is not a working-repair qualification. BF addresses the selection
 and test-adapter bottlenecks; real live output remains the acceptance gate.
 No prior admission or operator setting is changed by this upgrade.
+
+
+## Read-only plan decomposition (BF extension)
+
+When the executable queue is empty and the next audit does not already have
+started/frozen work, one cycle is reserved for decomposing a previously
+blocked or test-deferred, **still paused and unadmitted** plan item. It uses
+the current pinned plan document, exact unchecked checklist identity, up to
+two locally linked planning documents (only links in the introduction), and
+up to four eligible source excerpts selected by checklist terms. Within a
+plan it follows the checklist order. It is not a retry of the earlier repair
+and never changes its summary or admission.
+
+The planner can propose up to three ordered steps, each with an observable
+acceptance criterion and explicit earlier-step dependencies, or report that
+the evidence suggests existing behavior, supersession, or insufficient
+evidence. A single-module proposal must cite a literal excerpt of an inspected,
+eligible file. Multi-file, integration, owner-decision and insufficient-evidence
+steps are labeled capability gaps, not executable scope. Source quotes
+establish provenance, not correctness. The current plan's protected scope
+and owner controls are unchanged.
+
+Receipts are stored inside the corresponding BF evidence root in
+`decomposition-v1/`: `snapshot.json`, `decompose.intent.json`,
+`decompose.response.json`, `proposal.json` and `summary.json`. A proposal
+is inert, pinned to the original item, source head and evidence hash. No
+queue entries, tests, patches, repository writes or deployments are created
+by this path. A complete sealed inference response can be recovered without
+reissuing it; an uncertain inference is deferred. Once available planning
+items have a result, ordinary source audits continue. Plan-proposal counts
+are separate from verified repairs. The next qualification stage must
+independently validate proposed work, demonstrate failing and preservation
+tests, and use the existing owner review controls before any repair is
+credited.
+
+Watch the existing journal for `plan_decomposition_attempts`,
+`plan_decomposition_completed`, `plan_proposed_steps` and
+`plan_capability_gaps`. Local regressions exercise the scheduling, evidence,
+dependency, scope, and interrupted-response controls using inert fixtures,
+not live Qwen4 outputs. This capability is not a verified repair.
+

@@ -47,7 +47,22 @@ def test_plan_schema():
                      closed({"unsupported":bounded_string(1000)})]}
 
 
+def decomposition_schema():
+    capability={"type":"string","enum":["single_module","multi_file","integration","owner_decision","insufficient_evidence"]}
+    step=closed({"title":bounded_string(160),"capability":capability,
+                 "path":{"anyOf":[bounded_string(220),{"type":"null"}]},
+                 "source_quote":{"anyOf":[bounded_string(500),{"type":"null"}]},
+                 "acceptance":bounded_string(1000),
+                 "depends_on":{"type":"array","maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1}}})
+    return closed({"disposition":{"type":"string","enum":["proposed","possible_existing_behavior",
+                    "historical_or_superseded","insufficient_evidence"]},"reason":bounded_string(1000),
+                   "steps":{"type":"array","maxItems":3,"items":step}})
+
+
 def response_format(role):
+    if role=="decompose":
+        return {"type":"json_schema","json_schema":{
+            "name":"ibis_plan_decomposition","schema":decomposition_schema()}}
     if role in ("test-plan","test-plan-retry"):
         return {"type":"json_schema","json_schema":{
             "name":"ibis_test_plan","schema":test_plan_schema()}}
