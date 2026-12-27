@@ -425,6 +425,127 @@ class ResponseHarnessTests(unittest.TestCase):
         for h in versions:self.assertEqual(harness_for_plan({"harness_sha256":digest(h)},*versions),h)
 
 
+class SourceCacheTests(unittest.TestCase):
+    def test_queue_ranking_does_not_fetch_unselected_issue_bodies(self):
+        from run_autonomous_development import pending_rows
+        prefixes=("issue ","plan ","audit ")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def result_root(request):return root/request
+            rows={"a":{"admitted":False,"status":"paused","instruction":"issue 1"},
+                  "b":{"admitted":False,"status":"paused","instruction":"plan 2"},
+                  "c":{"admitted":True,"status":"queued","instruction":"plan 3"},
+                  "d":{"admitted":False,"status":"paused","instruction":"other work"},
+                  "e":{"admitted":False,"status":"paused","instruction":"issue 4"}}
+            (root/"c").mkdir();(root/"c"/"plan.json").write_text("{}")
+            (root/"e").mkdir();(root/"e"/"summary.json").write_text("{}")
+            self.assertEqual([x[1] for x in pending_rows(rows,result_root,prefixes)],["c","b","a"])
+
+    def test_immutable_source_cache_misses_hits_and_fresh_ref(self):
+        from unittest.mock import Mock
+        from development_agent.source_reads import CachedSource, SourceCooldown
+        raw=b"export const example=1";blob=blob_sha(raw);head="1"*40;tree="2"*40
+        upstream=Mock()
+        upstream.ref.return_value=head
+        upstream.commit.return_value={"sha":head,"tree":{"sha":tree}}
+        upstream.tree.return_value={"sha":tree,"truncated":False,"tree":[]}
+        upstream.blob.return_value=raw
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cool=SourceCooldown(root/"cooldown.json")
+            for _ in range(2):
+                c=CachedSource(upstream,root/"cache",cool)
+                self.assertEqual(c.ref("main"),head)
+                self.assertEqual(c.commit(head),upstream.commit.return_value)
+                self.assertEqual(c.tree(tree),upstream.tree.return_value)
+                self.assertEqual(c.blob(blob),raw)
+            self.assertEqual(upstream.ref.call_count,2)
+            upstream.commit.assert_called_once_with(head)
+            upstream.tree.assert_called_once_with(tree)
+            upstream.blob.assert_called_once_with(blob)
+            (root/"cache"/("blob-"+blob)).write_bytes(b"tampered")
+            with self.assertRaisesRegex((ValueError,RuntimeError),"blob identity"):
+                c.blob(blob)
+
+    def test_cooldown_is_persisted_and_respects_reset(self):
+        from unittest.mock import Mock
+        from development_agent.source_reads import SourceCooldown, ReadThrottled, github_read_error
+        response=Mock(status=403)
+        response.getheader.side_effect={"X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1300"}.get
+        err=github_read_error(response,"FBM source retrieval failed",now=1000)
+        self.assertIsInstance(err,ReadThrottled)
+        self.assertGreaterEqual(err.until,1300)
+        response.getheader.side_effect=lambda name:None
+        response.read.return_value=b'{"message":"Resource not accessible"}'
+        self.assertNotIsInstance(github_read_error(response,"FBM source retrieval failed",now=1000),ReadThrottled)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"cooldown.json"
+            clock=[1000]
+            def now():return clock[0]
+            request=Mock(side_effect=err)
+            cool=SourceCooldown(path,now=now)
+            with self.assertRaises(ReadThrottled):cool.call(request)
+            resumed=SourceCooldown(path,now=now)
+            with self.assertRaises(ReadThrottled):resumed.call(request)
+            request.assert_called_once()
+            clock[0]=err.until+1;request.side_effect=None;request.return_value="ready"
+            self.assertEqual(resumed.call(request),"ready")
+
+    def test_cache_quota_and_invalid_upstream_identity(self):
+        from unittest.mock import Mock
+        from development_agent.source_reads import CachedSource, SourceCooldown
+        raw=b"source";sha=blob_sha(raw);upstream=Mock();upstream.blob.return_value=raw
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c=CachedSource(upstream,root/"cache",SourceCooldown(root/"cooldown.json"),max_bytes=2)
+            self.assertEqual(c.blob(sha),raw);self.assertEqual(c.blob(sha),raw)
+            self.assertEqual(upstream.blob.call_count,2)
+            upstream.blob.return_value=b"bad"
+            with self.assertRaisesRegex((ValueError,RuntimeError),"blob identity"):c.blob(sha)
+
+    def test_source_deferred_navigation_replays_only_complete_exact_response(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import LocalModel, resumable_source_defer
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            model=LocalModel(SimpleNamespace(check=Mock()),root)
+            model.start=Mock();model.close=Mock();model.proc=SimpleNamespace(poll=lambda:None)
+            model.http=Mock(return_value={"choices":[{"finish_reason":"stop","message":{"content":'{"paths":[],"reason":"fixture"}'}}]})
+            self.assertTrue(resumable_source_defer(root))
+            original=model.ask(root,"navigate","pinned source")
+            self.assertTrue(resumable_source_defer(root))
+            model.resume_navigation=root
+            self.assertEqual(model.ask(root,"navigate","pinned source"),original)
+            self.assertEqual(model.requests,1);model.http.assert_called_once();model.start.assert_called_once()
+            model.resume_navigation=root
+            with self.assertRaisesRegex(ValueError,"intent changed"):model.ask(root,"navigate","different task")
+            model.resume_navigation=root
+            (root/"navigate.response.json").unlink()
+            self.assertFalse(resumable_source_defer(root))
+            with self.assertRaisesRegex(ValueError,"uncertain prior request"):model.ask(root,"navigate","pinned source")
+            model.http.assert_called_once()
+
+    def test_shared_transport_defers_on_explicit_throttle_not_generic_403(self):
+        from unittest.mock import Mock,patch
+        from development_agent.source_reads import CachedSource, SourceCooldown, ReadThrottled
+        from development_agent.discovery import PublicGitHub
+        from run_staged_fbm import PublicSource
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cool=SourceCooldown(root/"cooldown.json")
+            source=CachedSource(PublicSource(),root/"cache",cool);issues=PublicGitHub(cool)
+            conn=Mock();conn.getresponse.return_value=Mock(status=403)
+            response=conn.getresponse.return_value
+            response.getheader.side_effect=lambda name:None
+            response.read.return_value=b'{"message":"Forbidden"}'
+            with patch("http.client.HTTPSConnection",return_value=conn) as transport:
+                with self.assertRaisesRegex(RuntimeError,"access denied"):source.ref("main")
+                self.assertEqual(transport.call_count,1)
+                response.getheader.side_effect={"X-RateLimit-Remaining":"0","Retry-After":"120"}.get
+                with self.assertRaises(ReadThrottled):source.ref("main")
+                with self.assertRaises(ReadThrottled):issues.get(REPO,"/issues/1")
+                self.assertEqual(transport.call_count,2)
+                self.assertTrue((root/"cooldown.json").is_file())
+
+
 class FlowTests(unittest.TestCase):
     def test_two_new_work_items_and_durable_owner_handoff(self):
         import sqlite3
