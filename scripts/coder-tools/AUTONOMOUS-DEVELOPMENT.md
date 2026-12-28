@@ -188,3 +188,40 @@ schema and prompt. The original summary, model output and all prior repair
 evidence are retained. The summary distinguishes host scope triage
 (`plan_scope_triages`, `proposal_origin`) from actual model proposals
 (`plan_model_decomposition_proposals`). Both remain distinct from repairs.
+
+## Proposal qualification v1 — prove an actionable local requirement
+
+When the executable queue is exhausted and no next audit must be resumed, the
+worker first looks for one independent single-module step in a completed
+model-origin V2 decomposition. It re-derives the proposal from its sealed
+snapshot/intent/response, verifies the still-paused unadmitted parent and exact
+unchecked item, the current main commit and the original source blob/citation.
+It rejects dependent steps, protected requirements and feature flag authority,
+UI/integration capabilities, stale or changed evidence, and already closed
+qualification attempts. The proposal is a hypothesis, not a new requirement.
+
+The selected source is fixed by the host, so no new navigation/selection
+inference is needed. The existing test engineer receives the original parent
+requirement, full selected source, bounded existing contract context and the
+explicitly untrusted candidate. Its JSON cases must reproduce at least one red
+and pass at least two preservation controls against the unchanged source in
+the existing isolated harness. A separate same-model test-review call must
+approve; unsupported or already-working behavior is deferred, not turned into
+an artificial repair.
+
+All artifacts are separate under
+`decomposition-v2/qualification-v1/<proposal_id>/`: binding, source, tests,
+actual baseline results, review, inert plan and summary. Original receipts are
+unchanged. An interrupted nonempty qualification is conservatively closed as
+uncertain without repeated inference. A source cooldown is still honored.
+The qualification plan explicitly disallows execution; admission and handoff
+reject it. No queue write, patch authoring, settlement, GitHub write or
+production change occurs in this stage.
+
+Watch `plan_qualification_attempts`, `plan_qualified_proposals` and
+`plan_qualification_deferrals`, plus per-proposal `proposal_qualified` or
+`proposal_qualification_deferred` journal events. A qualification is evidence
+for a future separately authorized admission; it contributes **zero verified
+repairs**. A candidate with dependencies requires a future dependency
+settlement protocol; no dependency is considered satisfied merely because
+another proposal has passing baseline controls.
