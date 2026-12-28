@@ -305,3 +305,43 @@ patch, GitHub write, deployment or repair count. Existing repair qualification
 still requires at least one actual red and two passing preservation controls.
 V3 structured navigation references now permit the six actual source slots;
 V2 retains four. Historical evidence and intents are unchanged.
+
+### BF pinned runtime graph verification
+
+An initial, explicitly settled `behavior-verification-v1` dependency deferral
+(no completed plan, retry, review, or uncertain response) can enter a distinct
+`behavior-runtime-graph-v1` verification lane. The host revalidates the original
+proposal, exact binding, terminal receipt and actual structured response. This
+does not reopen previous inference or admit the parent. Each new graph lane is
+attempted at most once; an incomplete prior attempt closes without reissue.
+
+The host collects at most 24 same-project .ts/.js modules, 64,000 source bytes
+in aggregate, 24,000 bytes per module, and depth eight from the exact pinned
+tree. Unique static relative imports/reexports are resolved against the tree;
+all blob identities are checked again before test execution. Ambiguity, cycles,
+missing or protected paths, API/model paths, unsupported bare dependencies,
+dynamic imports and incomplete graph evidence defer. Type-only imports are not
+executed. The pinned TypeScript 5.9.3 compiler independently validates the
+source AST against the entire recorded import manifest and transpiles it;
+a networkless, read-only existing-image container initializes the graph before
+any model request. No installs, arbitrary Node loader, production mount,
+credentials, services or model-authored code. The VM is not the security
+boundary; the existing disposable Docker sandbox is.
+
+A narrowly bounded native SHA-256 adapter supports named createHash imports
+from crypto/node:crypto, one UTF-8 string update, hex digest, primitive-only
+output. No other Node or external package runtime is authorized. Real Zod,
+Medusa, browser and database behavior remain unqualified. Each JSON invocation
+gets a fresh compiled module cache; graph tests may check real entry returns,
+throws, undefined or property projections, with no mocks, synthetic globals,
+new exports or red cases. A separate model review must approve the narrow
+contract before the result counts. The actual graph bytes, tests, preflight,
+result and review are retained separately; the receipt binds both graph and
+tests. No passing check settles a parent or enables authoring, admission,
+GitHub writes, production changes or deployment.
+
+Events remain verification-only with `runtime_graph:true`,
+`runtime_graph_modules`, `runtime_graph_sha256` and distinct aggregate
+`plan_runtime_graph_attempts` / `plan_runtime_graph_checks_passed`. These
+are reviewed behavior observations, never verified repairs. Existing frozen
+single-module harnesses and historical evidence are unchanged.

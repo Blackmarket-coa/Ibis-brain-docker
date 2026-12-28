@@ -15,6 +15,7 @@ from .scheduler import digest, encode
 
 DIRECTORY = "qualification-v1"
 VERIFY_DIRECTORY = "behavior-verification-v1"
+GRAPH_DIRECTORY = "behavior-runtime-graph-v1"
 VERSION = 1
 
 
@@ -157,8 +158,46 @@ def route_binding(snapshot, proposal, step, inventory, parent):
         prior_pin=digest(read(old/"summary.json"))
     elif old.exists() and any(old.iterdir()):
         return binding,old
-    return {**binding,"verification_only":True,"prior_qualification_sha256":prior_pin}, \
-        planner_dir/VERIFY_DIRECTORY/binding["proposal_id"]
+    verify={**binding,"verification_only":True,"prior_qualification_sha256":prior_pin}
+    directory=planner_dir/VERIFY_DIRECTORY/binding["proposal_id"]
+    # A distinct capability may address a settled dependency deferral. Do not
+    # reinterpret a completed baseline, rejected review or uncertain request.
+    if (directory/"summary.json").is_file():
+        graph=graph_binding(verify,directory)
+        if graph is not None:return graph,planner_dir/GRAPH_DIRECTORY/binding["proposal_id"]
+    return verify,directory
+
+
+def graph_binding(binding,old):
+    try:
+        prior=load(old/"summary.json")
+        require(load(old/"binding.json")==binding
+                and prior.get("state")=="proposal_behavior_verification_deferred"
+                and prior.get("qualification_version")==VERSION
+                and prior.get("parent_request")==binding["parent_request"]
+                and prior.get("base_commit")==binding["base_commit"]
+                and prior.get("proposal_id")==binding["proposal_id"]
+                and prior.get("path")==binding["path"]
+                and prior.get("verification_only") is True
+                and prior.get("proposal_completed") is False
+                and all(prior.get(k)==0 for k in ("behavior_checks","behavior_checks_passed","behavior_fixture_cases","verified_repairs"))
+                and prior.get("behavior_plan_sha256") is None and prior.get("qualified_plan_sha256") is None
+                and all(prior.get(k) is False for k in ("execution_authorized","queue_modified",
+                       "github_writes","production_modified","deployment_authorized"))
+                and not any((old/p).exists() for p in ("plan.json","tests.json","verify-plan-retry.intent.json",
+                    "verify-plan-retry.response.json","verify-review.intent.json","verify-review.response.json","plan-test-1","plan-test-2")),
+                "prior verification not an initial settled deferral")
+        messages=load(old/"verify-plan.intent.json")["messages"]
+        require(type(messages) is list and messages[-1]["role"]=="user" and type(messages[-1]["content"]) is str,"prior verification intent")
+        response=read(old/"verify-plan.response.json");reply=object_response(response)
+        unsupported=reply.get("unsupported")
+        require(set(reply)=={"unsupported"} and type(unsupported) is str and 0<len(unsupported)<=1000
+                and prior["reason"]=="TestPlanDeferred: "+("test engineer deferred: "+unsupported)[:400]
+                and re.search(r"\b(?:imports?|imported|dependenc(?:y|ies)|mocking|mocked|mocks)\b",unsupported,re.I),
+                "prior verification is not a dependency deferral")
+        return {**binding,"runtime_graph":True,"prior_verification_sha256":digest(read(old/"summary.json")),
+                "prior_verification_response_sha256":digest(response)}
+    except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
 
 
 
