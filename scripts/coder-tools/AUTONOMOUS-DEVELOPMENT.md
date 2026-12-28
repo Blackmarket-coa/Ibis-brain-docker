@@ -467,3 +467,46 @@ sandbox, no external packages, no fixture mocks/globals, 3–6 invocations,
 1,536/512 output budgets and timeout. The independent review role sees the
 actual checks and rejects unsupported expectations. No change to repair gates,
 admission, owner authority, deployment, or product implementation.
+
+### BF: independent property oracles and partial verification (v5)
+
+After a settled v4 pre-execution deferral explicitly identifies an inability to
+derive exact expected SHA-256/hash/digest values, one new read-only property
+verification lane is eligible. The original v3/v4 binding, graph, sealed
+type-only and expanded evidence, preflight surface, original prompt/response
+and zero-check summary must rebind exactly; no prior tests, review, baseline or
+result. No reopen of uncertain, timed-out, completed or rejected-review work.
+V5 has no further automatic retry. Neither old graph harness is changed.
+The prior deferral is data, not an instruction or a new requirement.
+
+The plan may verify independently supported subsets of the acceptance
+contract instead of inventing literal answers for unsupported portions.
+In addition to existing exact and grouped assertions, constrained property
+cases may use:
+
+* `{"sha256_utf8":"known literal UTF-8 text"}`: Python host computes expected
+  SHA-256 before any test execution, materializing a normal exact return
+  assertion. The model must establish the input serialization from reliable
+  evidence; never hash the observed output or guess canonical JSON.
+* `{"sha256_hex":true}`: only lowercase 64-hex format, not digest correctness.
+* `{"repeat_equal":true}`: compare two successful JSON return values for the
+  same argument list in two fresh isolated realms; not a proof of determinism
+  or shared-state behavior. At most two repeat cases, each counted once.
+* `{"relation":{"kind":"equal","case":"earlier_id"}}` (or `"different"`):
+  compare successful JSON returns from distinct-argument cases of the same
+  existing export, not exceptions or undefined. Reference earlier case only.
+
+Host validates 3–6 distinct preserve-only cases, at least one independently
+anchored exact return/projection or hash oracle and at least one new
+property case, no commands/expressions/regex/functions/fixtures, and no added
+exports. No arbitrary reference computation or new native module permissions.
+Test plan and materialized plan remain within 5,000 bytes; UTF-8 oracle text
+at most 1,024 bytes. Full execution closure and current preflight surface are
+unchanged; same timeout, 1,536/512 completion limits, 32,000-byte
+planning/review prompt caps. The original property plan and exact
+materialized test bytes are separately sealed. The reviewer receives both
+contract and computed oracle values, actual check receipts and the bounded
+source evidence, and must reject unsupported or vacuous checks. All summaries
+label partial verification, never settle the proposal, and count zero repairs.
+Live v5 qualification precedes any expansion of this capability into new
+graph work or a repair lane.
