@@ -2941,7 +2941,8 @@ class OriginalSuiteTests(unittest.TestCase):
     def test_lock_and_original_closure_exact(self):
         suite,path,test,raw,inv,blobs=self.fixtures()
         fetch=lambda row:blobs[row["sha"]]
-        manifest,lock,versions=suite.inputs(inv,fetch)
+        manifest,lock,workspace,versions=suite.inputs(inv,fetch)
+        self.assertIsNone(workspace)
         self.assertEqual(versions,{"vite":"5.4.21","vitest":"3.2.7"})
         self.assertEqual(suite.candidates(inv),[(path,test)])
         pack=suite.collect("a"*40,path,test,inv,fetch,versions)
@@ -3025,3 +3026,86 @@ console.log(JSON.stringify({pass:parseReport(report,p,0),fail:parseReport(mismat
             self.assertIn("uncertain prior runtime probe",result["reason"])
             self.assertEqual(ctx.graph_test.call_count,1)
             self.assertIsNone(run_original_suite(ctx,root))
+
+    def override_fixture(self):
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        manifest=b'{"dependencies":{"lodash":"^4.18.0","zod":"^4.6.6"},"devDependencies":{"vitest":"^3.2.0","vite":"^5.4.0"}}'
+        workspace=b'# Pin dependency overrides in this workspace.\noverrides:\n  "lodash": ">=4.18.0"\n  # Shared zod resolution\n  "zod": "4.6.6"\n  "brace-expansion@1": "^1.1.21"\n\nallowBuilds:\n  esbuild: true\n'
+        lock=raw["vendor-panel/pnpm-lock.yaml"].replace(b"importers:",b"overrides:\n  lodash: '>=4.18.0'\n  zod: 4.6.6\n  brace-expansion@1: ^1.1.21\n\nimporters:").replace(b"    devDependencies:",b"    dependencies:\n      lodash:\n        specifier: '>=4.18.0'\n        version: 4.18.1\n      zod:\n        specifier: 4.6.6\n        version: 4.6.6\n    devDependencies:")
+        for name,data in (("package.json",manifest),("pnpm-lock.yaml",lock),("pnpm-workspace.yaml",workspace)):
+            p="vendor-panel/"+name;raw[p]=data
+            inv[p]={"path":p,"sha":blob_sha(data),"size":len(data),"type":"blob","mode":"100644"}
+            blobs[blob_sha(data)]=data
+        return suite,path,test,raw,inv,blobs
+
+    def test_workspace_lock_overrides_are_independently_bound(self):
+        suite,path,test,raw,inv,blobs=self.override_fixture()
+        manifest,lock,workspace,versions=suite.inputs(inv,lambda row:blobs[row["sha"]])
+        self.assertEqual(versions,{"vite":"5.4.21","vitest":"3.2.7","lodash":"4.18.1","zod":"4.6.6"})
+        self.assertEqual(len(suite.flat_overrides(workspace)),3)
+        # A lock-only override, stale effective specifier, mismatch,
+        # duplicate override key, or out-of-range version cannot pass.
+        for m,l,w in (
+            (manifest,lock,None),
+            (manifest,lock,workspace.replace(b'">=4.18.0"',b'">=4.17.0"')),
+            (manifest,lock.replace(b"specifier: '>=4.18.0'",b"specifier: ^4.18.0"),workspace),
+            (manifest,lock.replace(b"version: 4.18.1",b"version: 5.0.0"),workspace),
+            (manifest,lock.replace(b"version: 4.6.6",b"version: 4.6.5"),workspace),
+            (manifest,lock,workspace.replace(b'  "zod": "4.6.6"',b'  "zod": "4.6.6"\n  zod: 4.6.6')),
+            (manifest,lock,workspace.replace(b'  "zod": "4.6.6"',b'  "zod": &alias 4.6.6')),
+            (manifest.replace(b'{"dependencies"',b'{"pnpm":{"overrides":{"zod":"4.6.6"}},"dependencies"'),lock,workspace),
+            (manifest,lock.replace(b"version: 3.2.7(vite@5.4.21)",b"version: 4.0.0(vite@5.4.21)"),workspace),
+        ):
+            with self.assertRaises(ValueError):suite.locked_versions(m,l,w)
+        self.assertTrue(suite.stable_range("^0.2.1","0.2.9"))
+        self.assertFalse(suite.stable_range("^0.2.1","0.3.0"))
+        self.assertTrue(suite.stable_range("~5.4.1","5.4.99"))
+        self.assertFalse(suite.stable_range("~5.4.1","5.5.0"))
+        bad=workspace+b"\n"
+        with self.assertRaises(ValueError):
+            suite.inputs(inv,lambda r:bad if r["sha"]==blob_sha(workspace) else blobs[r["sha"]])
+
+    def test_v2_reopens_only_preexecution_override_deferral(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite,IMAGE
+        from development_agent.fedora import seal
+        suite,path,test,raw,inv,blobs=self.override_fixture()
+        harness=(Path(__file__).parent/"autonomous_original_vitest.mjs").read_bytes()
+        head="a"*40;identity=head+"-"+digest(harness)[:16]+"-"+IMAGE[7:23]
+        summary={"state":"original_suite_runtime_deferred","reason":suite.PRIOR_OVERRIDE_DEFERRAL,
+                 "base_commit":head,"image":IMAGE,"harness_sha256":digest(harness),"original_suite_checks":0,
+                 "original_suite_checks_passed":0,"original_suite_runtime_ready":False,
+                 "verified_repairs":0,"github_writes":False,"production_modified":False,"deployment_authorized":False}
+        for mode in ("exact","intent","other_reason","wrong_head"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);old=root/suite.PRIOR_DIRECTORY/identity/"runtime";old.mkdir(parents=True)
+                prior={**summary}
+                if mode=="other_reason":prior["reason"]="runtime unavailable"
+                if mode=="wrong_head":prior["base_commit"]="b"*40
+                seal(old/"summary.json",prior)
+                if mode=="intent":seal(old/"execution-intent.json",{"sha256":"x"})
+                original=(old/"summary.json").read_bytes()
+                def runner(d,h,snapshot):
+                    pack=json.loads(snapshot["A"])
+                    return {"hashes":{"A":digest(snapshot["A"])},"state":"runtime_ready",
+                            "reason":"synthetic fixture","versions":pack["versions"],"cases":[]}
+                ctx=SimpleNamespace(head=head,inventory=inv,guard=Mock(),
+                    source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda branch:head),graph_test=Mock(side_effect=runner))
+                result=run_original_suite(ctx,root)
+                self.assertEqual((old/"summary.json").read_bytes(),original)
+                if mode=="exact":
+                    self.assertEqual(result["state"],"original_suite_runtime_ready")
+                    self.assertEqual(result["prior_preexecution_deferral_sha256"],digest(original))
+                    self.assertEqual(result["direct_dependency_versions"]["lodash"],"4.18.1")
+                    self.assertEqual(result["verified_repairs"],0)
+                    ctx.graph_test.assert_called_once()
+                    # Recheck the sealed workspace evidence before running any
+                    # original test after qualification.
+                    pinned=root/suite.DIRECTORY/identity/"runtime"/suite.WORKSPACE
+                    pinned.write_bytes(pinned.read_bytes()+b"\n")
+                    with self.assertRaises(ValueError):run_original_suite(ctx,root)
+                    ctx.graph_test.assert_called_once()
+                else:
+                    self.assertIsNone(result)
+                    ctx.graph_test.assert_not_called()

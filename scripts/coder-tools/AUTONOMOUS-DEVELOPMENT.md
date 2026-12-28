@@ -594,3 +594,31 @@ defects. No model review, no admission, no automatic retry, source changes,
 GitHub writes, deployment authorization, or repair count. The live runtime
 probe and an actual original-suite run must be verified before broadening
 the lane or using failures as repair candidates.
+
+#### Original runner v2: pinned workspace overrides
+
+The first live v1 probe stopped before any container execution: the
+vendor-panel manifest declared caret ranges for lodash and zod, while its
+pnpm root lock importer correctly reflected the explicit workspace
+overrides. Do not edit FBM dependencies, relax the version requirement or
+ignore overrides. Fetch the exact pinned workspace file as a third Git blob,
+compare the complete supported flat override mapping with the lock's
+override mapping, and use only the matching direct-package override to
+interpret the importer specifier. Require the resolved stable version to
+satisfy both the declared and effective supported ranges (exact, caret,
+tilde, or minimum); reject unsupported YAML shapes, legacy manifest
+overrides, duplicate keys, missing/mismatching evidence, ambiguous roots and
+range disagreement. Version qualification still requires exact installed
+runtime versions. This is direct-version qualification, not proof of the
+full transitive dependency graph.
+
+Seal and revalidate the dependency inputs and direct versions before native
+execution. The v2 namespace may proceed past the specific, bound v1
+manifest/lock pre-execution rejection only when the prior result contains
+zero checks and the prior namespace contains no execution intent, receipt,
+suite or other artifacts. Preserve the old summary and pin its digest; no
+reset or retry of a prior native test or uncertain execution. Other closed
+v1 outcomes are not revived. The original image, harness, scope and review
+boundaries remain unchanged. Record dependency input digest and exact
+versions in separate runtime summaries; a native runtime still has to be
+probed on the server.
