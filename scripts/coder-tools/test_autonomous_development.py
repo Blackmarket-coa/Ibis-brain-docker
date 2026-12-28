@@ -1442,3 +1442,243 @@ class ProposalQualificationTests(unittest.TestCase):
             ctx.model.ask.assert_not_called()
             self.assertEqual((directory/"test-plan.intent.json").read_bytes(),prior)
             self.assertIsNone(q.choose(ctx,rows,parent))
+
+
+class ContextualPlanNavigationTests(unittest.TestCase):
+    def test_domain_tokens_and_lanes_avoid_generic_action_and_model_only(self):
+        from development_agent import plan_navigation as n
+        paths=["admin-panel/src/components/common/action-menu/action-menu.tsx",
+               "admin-panel/src/components/common/actions-button/actions-button.tsx",
+               "storefront/src/components/sections/Portal/BuildPreview.tsx",
+               "storefront/src/components/sections/Portal/StallApplyForm.tsx",
+               "storefront/src/components/sections/Portal/PortalSurvey.tsx",
+               "backend/src/api/store/portal/build/apply/route.ts",
+               "backend/src/modules/portal-build/models/portal-build-version.ts",
+               "backend/src/modules/portal-build/models/portal-build.ts",
+               "backend/src/modules/portal-build/decide.ts",
+               "backend/src/modules/portal-build/service.ts",
+               "backend/src/modules/portal-build/answers.ts",
+               "backend/src/modules/portal-build/__tests__/support/helper.ts",
+               "backend/src/modules/portal-build/payment.ts"]
+        inv={p:{"path":p,"type":"blob","mode":"100644","size":99,"sha":"a"*40} for p in paths}
+        req="U3. Preview and automatically apply a simple free/owned starter portal, with save/resume/rebuild and one real next action."
+        ranked=n.ranking(inv,req,{})
+        selected={r["path"] for r in n.seeds(ranked)}
+        self.assertIn(paths[2],selected)
+        self.assertIn(paths[5],selected)
+        self.assertTrue({paths[8],paths[9]}&selected)
+        self.assertFalse(set(paths[:2])&{r["path"] for r in ranked})
+        self.assertFalse(set(paths[-2:])&{r["path"] for r in ranked})
+        self.assertEqual(len(selected),4)
+        self.assertLessEqual(len(n.excerpt(("unrelated text\n"*700+"export function applyPortal() {}\n").encode(),
+                                           n.tokens(req),3800)),3800)
+
+    def test_pinned_guidance_resolves_local_current_paths_only(self):
+        from development_agent import plan_navigation as n
+        a="backend/src/modules/portal-build/decide.ts"
+        b="storefront/src/app/[locale]/(main)/character/page.tsx"
+        c="backend/src/modules/portal-build/payment.ts"
+        inv={p:{"path":p,"type":"blob","mode":"100644","size":99,"sha":"b"*40} for p in (a,b,c)}
+        base="https://github.com/"+REPO+"/blob/"+"a"*40+"/"
+        text=("Portal build preview and resume [S25–S27,S31].\n"
+              f"- **S25** — [old]({base}{a})\n"
+              f"- **S26** — [old]({base}storefront/src/app/%5Blocale%5D/(main)/character/page.tsx)\n"
+              f"- **S27** — [protected]({base}{c})\n"
+              f"- **S31** — [external](https://example.invalid/{a})\n")
+        hints=n.guidance_hints({"docs/plan.md":text},n.tokens("portal build preview resume"),inv)
+        self.assertEqual(set(hints),{a,b})
+        self.assertEqual(hints[a]["reference"],"S25")
+        self.assertEqual(inv[a]["sha"],"b"*40)
+        ambiguous=text+f"- **S25** — [same id]({base}{b})\n"
+        self.assertNotIn(a,n.guidance_hints({"docs/plan.md":ambiguous},n.tokens("portal build preview resume"),inv))
+
+    def test_alias_requires_exact_pinned_config_and_unique_target(self):
+        from development_agent import plan_navigation as n
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        p="storefront/src/components/Portal/BuildPreview.tsx"
+        q="storefront/src/lib/portal/survey.ts"
+        r="storefront/src/components/Portal/format.ts"
+        raw=b'import { survey } from "@/lib/portal/survey"\nimport { f } from "./format"\n'
+        config=b'{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}'
+        inv={name:{"path":name,"type":"blob","mode":"100644","size":len(data),"sha":blob_sha(data)}
+             for name,data in {p:raw,q:b"export const survey=1",r:b"export const f=1","storefront/tsconfig.json":config}.items()}
+        ctx=SimpleNamespace(inventory=inv,source=SimpleNamespace(blob=Mock(return_value=config)),guard=Mock())
+        configs={}
+        refs=n.references(ctx,p,raw,configs)
+        self.assertEqual({x["path"] for x in refs},{q,r})
+        self.assertTrue(configs["storefront/tsconfig.json"]["supported"])
+        self.assertEqual(next(x for x in refs if x["path"]==q)["alias_config"],"storefront/tsconfig.json")
+        inv[q[:-3]+".tsx"]={**inv[q],"path":q[:-3]+".tsx"}
+        self.assertEqual([x["path"] for x in n.references(ctx,p,raw,configs)],[r])
+        del inv["storefront/tsconfig.json"];ctx.source.blob.reset_mock()
+        self.assertEqual([x["path"] for x in n.references(ctx,p,raw,{})],[r])
+        ctx.source.blob.assert_not_called()
+
+    def fixture(self,root):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from development_agent.plan_decomposition import PREFIX
+        from development_agent.fedora import seal
+        path="FEATURE_BUILD_PLAN.md";item="U3. Preview and apply a starter portal build with save/resume."
+        a="backend/src/modules/portal-build/decide.ts"
+        b="backend/src/modules/portal-build/service.ts"
+        c="backend/src/api/store/portal/build/apply/route.ts"
+        leaf="storefront/src/components/Portal/BuildPreview.tsx"
+        caller="storefront/src/components/Portal/PortalSurvey.tsx"
+        state="storefront/src/lib/portal/survey.ts"
+        test="backend/src/modules/portal-build/__tests__/decide.unit.spec.ts"
+        files={path:("# Delivery\n[Canonical](docs/PORTAL.md)\n- [ ] "+item+"\n").encode(),
+               "docs/PORTAL.md":b"# Canonical\nPreview portal and save/resume.\n",
+               a:b'export function decide() { return { preview:true } }\n',
+               b:b'import { decide } from "./decide"\nexport function save(){ return decide() }\n',
+               c:b'export function apply(){ return true }\n',
+               leaf:b'export function BuildPreview(){ return null }\n',
+               caller:b'import { BuildPreview } from "./BuildPreview"\nimport { save } from "@/lib/portal/survey"\nexport function PortalSurvey(){ return BuildPreview() }\n',
+               state:b'export function save(){ return true }\n',
+               test:b'import { decide } from "../decide"\n// existing test evidence only\n',
+               "storefront/tsconfig.json":b'{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+               "admin-panel/src/common/action-menu.tsx":b'export const menu=1\n'}
+        inv={p:{"path":p,"type":"blob","mode":"100644","sha":blob_sha(v),"size":len(v)} for p,v in files.items()}
+        rid=finding(REPO,"plan",[path,digest(item.encode())],PREFIX+path+" (item SHA256 "+digest(item.encode())+").","low",{})["request"]
+        row={"request":rid,"instruction":PREFIX+path+" (item SHA256 "+digest(item.encode())+").","status":"paused","admitted":False}
+        rows={rid:row};parent=root/rid;parent.mkdir(mode=0o700)
+        seal(parent/"summary.json",{"request":rid,"base_commit":"a"*40,"state":"blocked","verified_repairs":0})
+        repo=SimpleNamespace(blob=Mock(side_effect={blob_sha(v):v for v in files.values()}.__getitem__),ref=Mock(return_value="a"*40))
+        ctx=SimpleNamespace(head="a"*40,inventory=inv,source=repo,guard=Mock(),source_cache={},
+                            owner=SimpleNamespace(database="readonly"),model=Mock())
+        return ctx,rows,lambda _:parent,(a,b,c,leaf,caller,state,test)
+
+    def old_v2(self,ctx,rows,result_root,old_paths,disposition="insufficient_evidence"):
+        from development_agent import plan_decomposition_v2 as v2
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        choice=v2.choose(ctx,rows,result_root);directory=choice[4];directory.mkdir(mode=0o700)
+        signal,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+        ev=v2.snapshot(ctx,signal,req)
+        ev["source_evidence"]={p:{"blob":ctx.inventory[p]["sha"],"excerpt":ctx.source.blob(ctx.inventory[p]["sha"]).decode()} for p in old_paths}
+        seal(directory/"snapshot.json",ev)
+        reply={"disposition":disposition,"reason":"previous bounded search","steps":[]}
+        seal(directory/(v2.ROLE+".intent.json"),{"messages":[{"role":"user","content":v2.prompt(ev)}]})
+        seal(directory/(v2.ROLE+".response.json"),{"choices":[{"finish_reason":"stop","message":{"content":encode(reply)}}]})
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            result=run_decomposition(ctx,None,choice)
+        self.assertEqual(result["state"],"plan_decomposed")
+        ctx.model.ask.assert_not_called()
+        return directory
+
+    def test_live_like_v3_expansion_retrieves_new_sources_and_tests(self):
+        from development_agent import plan_decomposition_v3 as v3
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,(a,b,c,leaf,caller,state,test)=self.fixture(Path(tmp))
+            old=self.old_v2(ctx,rows,parent,[leaf])
+            prior={p:p.read_bytes() for p in old.iterdir()}
+            choice=v3.choose(ctx,rows,parent)
+            self.assertEqual(choice[4].name,v3.DIRECTORY)
+            def ask(folder,role,task):
+                self.assertEqual(role,v3.ROLE)
+                evidence=load(folder/"snapshot.json")
+                self.assertIn(a,evidence["source_evidence"])
+                self.assertIn(c,evidence["source_evidence"])
+                self.assertIn(caller,evidence["source_evidence"])
+                self.assertTrue(evidence["prior_v2"]["new_source_paths"])
+                self.assertIn(test,evidence["navigation"]["related_test_evidence"])
+                from development_agent import plan_decomposition_v2 as v2
+                from development_agent import plan_navigation as n
+                refs=v2.catalog(evidence,version=3,max_sources=n.MAX_SOURCES)
+                ref=next(k for k,v in refs.items() if v["path"]==a)
+                reply={"disposition":"proposed","reason":"fixture narrow gap","steps":[
+                    {"title":"Check build preview","capability":"single_module","evidence_id":ref,
+                     "acceptance":"Observable preview output","depends_on":[]}]}
+                seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+                seal(folder/(role+".response.json"),{"choices":[{"finish_reason":"stop","message":{"content":encode(reply)}}]})
+                return reply
+            ctx.model.ask.side_effect=ask
+            with patch("run_autonomous_development.queue_rows",return_value=rows),patch("run_autonomous_development.handoff") as handoff:
+                result=run_decomposition(ctx,None,choice);handoff.assert_not_called()
+            self.assertEqual(result["state"],"plan_decomposed")
+            self.assertEqual(result["decomposition_version"],3)
+            self.assertEqual(result["verified_repairs"],0)
+            for p,raw in prior.items():self.assertEqual(p.read_bytes(),raw)
+            qualify=q.choose(ctx,rows,parent)
+            self.assertIsNotNone(qualify)
+            self.assertEqual(qualify[2]["decomposition_version"],3)
+            self.assertEqual(qualify[3].parent.parent.name,v3.DIRECTORY)
+            self.assertIsNone(v3.choose(ctx,rows,parent))
+
+    def test_v3_no_new_evidence_never_invokes_model(self):
+        from development_agent import plan_decomposition_v3 as v3
+        from development_agent.fedora import load
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,paths=self.fixture(Path(tmp))
+            old=self.old_v2(ctx,rows,parent,list(paths[:4]))
+            choice=v3.choose(ctx,rows,parent)
+            signal,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+            prior=v3.prior_deferral(parent(choice[2]),choice[2],ctx.head,choice[0],choice[1])
+            evidence={**prior[0],"version":3}
+            proposal=prior[1]
+            evidence["prior_v2"]={"proposal_sha256":digest(encode(proposal).encode()),"disposition":proposal["disposition"],
+                "reason":proposal["reason"],"prior_paths":sorted(prior[0]["source_evidence"]),"new_source_paths":[]}
+            with patch("run_autonomous_development.queue_rows",return_value=rows),patch.object(v3,"snapshot",return_value=evidence):
+                result=run_decomposition(ctx,None,choice)
+            self.assertIn("no new pinned source",result["reason"]);ctx.model.ask.assert_not_called()
+            self.assertIsNone(v3.choose(ctx,rows,parent))
+
+    def test_expansion_ineligible_after_tampered_prior_or_owner_change(self):
+        from development_agent import plan_decomposition_v3 as v3
+        from development_agent.fedora import load
+        for variant in ("proposal","response","admitted","head"):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,paths=self.fixture(Path(tmp))
+                d=self.old_v2(ctx,rows,parent,[paths[3]])
+                if variant=="proposal":
+                    f=d/"proposal.json";data=load(f);data["reason"]="other";f.write_text(encode(data))
+                elif variant=="response":
+                    f=d/"decompose-v2.response.json";f.write_text("{}")
+                elif variant=="admitted":next(iter(rows.values()))["admitted"]=True
+                else:ctx.head="b"*40
+                self.assertIsNone(v3.choose(ctx,rows,parent),variant)
+
+    def test_kebab_test_stem_and_v3_read_only_api_routing(self):
+        from development_agent import plan_navigation as n, plan_decomposition_v3 as v3
+        from development_agent import plan_decomposition_v2 as v2
+        p="storefront/src/components/Portal/PortalSurvey.tsx"
+        a="storefront/src/components/Portal/__tests__/portal-survey.test.tsx"
+        b="storefront/src/components/Portal/__tests__/other-portal-survey.test.tsx"
+        c="storefront/src/other/__tests__/portal-survey.test.tsx"
+        inv={x:{"path":x,"type":"blob","mode":"100644","size":100,"sha":"a"*40} for x in (p,a,b,c)}
+        self.assertEqual(n.test_candidates(inv,p),[a])
+        self.assertFalse(v3.single_module_path("backend/src/api/store/portal/build/apply/route.ts"))
+        self.assertFalse(v3.single_module_path("backend/src/modules/portal-build/service.ts"))
+        self.assertFalse(v3.single_module_path("backend/src/modules/portal-build/models/portal-build.ts"))
+        self.assertTrue(v3.single_module_path("backend/src/modules/portal-build/decide.ts"))
+        # V2's old prompt and role semantics are unchanged for recovery.
+        self.assertTrue(v2.single_module_path("backend/src/api/store/portal/build/apply/route.ts"))
+
+    def test_v3_uncertain_inference_is_never_reissued(self):
+        from development_agent import plan_decomposition_v3 as v3
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,paths=self.fixture(Path(tmp))
+            old=self.old_v2(ctx,rows,parent,[paths[3]])
+            choice=v3.choose(ctx,rows,parent);directory=choice[4];directory.mkdir(mode=0o700)
+            signal,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+            old_pin=v3.prior_deferral(parent(choice[2]),choice[2],ctx.head,choice[0],choice[1])
+            ev=v3.snapshot(ctx,signal,req,old=old_pin)
+            self.assertTrue(v3.expansion_ready(ev))
+            seal(directory/"snapshot.json",ev)
+            seal(directory/(v3.ROLE+".intent.json"),{"messages":[{"role":"user","content":v3.prompt(ev)}]})
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_decomposition(ctx,None,choice)
+            self.assertIn("uncertain prior decomposition",result["reason"])
+            ctx.model.ask.assert_not_called()
+            self.assertIsNone(v3.choose(ctx,rows,parent))

@@ -120,12 +120,12 @@ def snapshot(ctx,signal,requirement):
     return evidence
 
 
-def catalog(evidence):
+def catalog(evidence,*,version=VERSION,max_sources=v1.MAX_SOURCES,candidate_check=single_module_path):
     """Bounded exact excerpts. No citation crosses a synthetic preview gap."""
-    require(evidence.get("version")==VERSION,"decomposition evidence version")
+    require(evidence.get("version")==version,"decomposition evidence version")
     result={}
     sources=evidence["source_evidence"]
-    require(type(sources) is dict and len(sources)<=v1.MAX_SOURCES,"bounded decomposition sources")
+    require(type(sources) is dict and len(sources)<=max_sources,"bounded decomposition sources")
     for index,(path,row) in enumerate(sorted(sources.items()),1):
         require(eligible_path(path) and type(row.get("blob")) is str and v1.HEAD.fullmatch(row["blob"])
                 and type(row.get("excerpt")) is str and len(row["excerpt"])<=6000,"pinned citation source")
@@ -143,12 +143,12 @@ def catalog(evidence):
                 count+=1
                 ref=f"S{index}-{count}"
                 result[ref]={"path":path,"blob":row["blob"],"quote":quote,
-                             "single_module_candidate":single_module_path(path)}
+                             "single_module_candidate":candidate_check(path)}
     return result
 
 
-def prompt(evidence):
-    refs=catalog(evidence)
+def prompt(evidence,*,version=VERSION,max_sources=v1.MAX_SOURCES,supplementary="",candidate_check=single_module_path):
+    refs=catalog(evidence,version=version,max_sources=max_sources,candidate_check=candidate_check)
     visible={k:v for k,v in evidence.items() if k!="source_evidence"}
     # Expose exact short IDs rather than asking a model to copy paths/quotes.
     visible["source_references"]=refs
@@ -172,7 +172,7 @@ def prompt(evidence):
             '"single_module|multi_file|integration|owner_decision|insufficient_evidence",'
             '"evidence_id":null,"acceptance":"observable acceptance","depends_on":[]}]}. '
             "Use one literal enum value, not the joined string. Dependencies are unique zero-based indices of "
-            "earlier steps. Only proposed has nonempty steps.\nPinned evidence:\n"+encode(visible))
+            "earlier steps. Only proposed has nonempty steps."+supplementary+"\nPinned evidence:\n"+encode(visible))
 
 
 def scope_triage(evidence):
@@ -184,8 +184,8 @@ def scope_triage(evidence):
                       "evidence_id":None,"acceptance":"Owner separately establishes the allowed scope and independent verification requirements before any implementation.","depends_on":[]}]}
 
 
-def validate(reply,evidence):
-    refs=catalog(evidence)
+def validate(reply,evidence,*,version=VERSION,max_sources=v1.MAX_SOURCES,candidate_check=single_module_path):
+    refs=catalog(evidence,version=version,max_sources=max_sources,candidate_check=candidate_check)
     require(type(reply) is dict and set(reply)=={"disposition","reason","steps"}
             and reply["disposition"] in v1.DISPOSITIONS and v1.bounded_text(reply["reason"],1000)
             and type(reply["steps"]) is list and len(reply["steps"])<=3
@@ -214,11 +214,11 @@ def validate(reply,evidence):
     return steps
 
 
-def proposal_data(evidence,reply):
-    steps=validate(reply,evidence);pin=digest(encode(evidence).encode())
+def proposal_data(evidence,reply,*,version=VERSION,max_sources=v1.MAX_SOURCES,candidate_check=single_module_path):
+    steps=validate(reply,evidence,version=version,max_sources=max_sources,candidate_check=candidate_check);pin=digest(encode(evidence).encode())
     items=[{**s,"proposal_id":"ibis-proposal-"+digest(encode([pin,i,s]).encode())}
            for i,s in enumerate(steps)]
-    proposal={"version":VERSION,"parent_request":evidence["parent_request"],
+    proposal={"version":version,"parent_request":evidence["parent_request"],
               "base_commit":evidence["base_commit"],"snapshot_sha256":pin,
               "origin":"host_scope_triage" if scope_triage(evidence)==reply else "model",
               "disposition":reply["disposition"],"reason":reply["reason"],"steps":items,
