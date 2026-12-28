@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import plan_decomposition as v1, plan_decomposition_v2 as v2, plan_decomposition_v3 as v3
-from . import runtime_graph, graph_context
+from . import runtime_graph, graph_context, graph_assertions
 from .autonomous_schemas import response_format
 from .autonomous import MAX_SOURCE, SENSITIVE, object_response, validate_tests, test_receipt, red_green_baseline
 from .fedora import load, read
@@ -21,6 +21,7 @@ VERIFY_DIRECTORY = "behavior-verification-v1"
 GRAPH_DIRECTORY = "behavior-runtime-graph-v1"
 GRAPH_COMPACT_DIRECTORY = "behavior-runtime-graph-v2"
 GRAPH_EVIDENCE_DIRECTORY = "behavior-runtime-graph-v3"
+GRAPH_ASSERTION_DIRECTORY = "behavior-runtime-graph-v4"
 VERSION = 1
 
 
@@ -179,7 +180,11 @@ def route_binding(snapshot, proposal, step, inventory, parent):
             if (compact_dir/"summary.json").exists():
                 expanded=expanded_evidence_binding(compact,compact_dir,snapshot,inventory)
                 if expanded is not None:
-                    return expanded,planner_dir/GRAPH_EVIDENCE_DIRECTORY/binding["proposal_id"]
+                    expanded_dir=planner_dir/GRAPH_EVIDENCE_DIRECTORY/binding["proposal_id"]
+                    if (expanded_dir/"summary.json").exists():
+                        corrected=assertion_correction_binding(expanded,expanded_dir,snapshot,inventory)
+                        if corrected is not None:return corrected,planner_dir/GRAPH_ASSERTION_DIRECTORY/binding["proposal_id"]
+                    return expanded,expanded_dir
             return compact,compact_dir
     return verify,directory
 
@@ -323,6 +328,73 @@ def expanded_evidence_binding(binding,old,snapshot,inventory):
                 "prior_compact_intent_sha256":digest(read(old/(role+".intent.json"))),
                 "prior_compact_response_sha256":digest(response),
                 "prior_compact_evidence_sha256":digest(evidence),"evidence_requests":selected}
+    except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
+
+
+def assertion_correction_binding(binding,old,snapshot,inventory):
+    """One exact closed pre-execution validation error, never a failed baseline."""
+    try:
+        prior=load(old/"summary.json")
+        require(load(old/"binding.json")==binding
+                and prior.get("state")=="proposal_behavior_verification_deferred"
+                and prior.get("graph_prompt_version")==3 and prior.get("qualification_version")==VERSION
+                and prior.get("runtime_graph") is True and prior.get("verification_only") is True
+                and all(prior.get(k)==binding[k] for k in ("parent_request","base_commit","proposal_id","path","evidence_requests"))
+                and prior.get("proposal_completed") is False
+                and all(prior.get(k)==0 for k in ("behavior_checks","behavior_checks_passed","behavior_fixture_cases","verified_repairs","model_review_prompt_bytes"))
+                and prior.get("model_review_usage") is None and prior.get("behavior_plan_sha256") is None
+                and prior.get("qualified_plan_sha256") is None
+                and all(prior.get(k) is False for k in ("execution_authorized","queue_modified","github_writes",
+                    "production_modified","deployment_authorized"))
+                and not any((old/p).exists() for p in ("graph-evidence-review.intent.json","graph-evidence-review.response.json",
+                    "tests.json","baseline-result.json","verification.json","plan.json")),
+                "prior expanded graph not a pre-execution validation deferral")
+        raw=read(old/"runtime-graph.json");g=load(old/"runtime-graph.json")
+        require(raw==encode(g).encode() and digest(raw)==prior.get("runtime_graph_sha256")==binding["prior_graph_sha256"]
+                and len(g["modules"])==prior.get("runtime_graph_modules"),"prior expanded graph pin")
+        runtime_graph.validate_graph(g,binding["base_commit"],binding["path"],inventory)
+        require(g["modules"][binding["path"]]["blob"]==binding["blob"] and
+                binding["candidate"]["evidence_ref"]["quote"] in g["modules"][binding["path"]]["source"],
+                "prior expanded graph source citation")
+        require(read(old/"test.mjs")==read(Path(__file__).resolve().parents[1]/"autonomous_test_graph.mjs"),
+                "prior expanded graph harness pin")
+        preflight=encode({"path":binding["path"],"preflight":True}).encode()
+        require(read(old/"preflight.json")==preflight,"prior expanded preflight identity")
+        receipt=test_receipt(load(old/"preflight-result.json"),raw,preflight,{"cases":[]})
+        require(receipt["surface"],"prior expanded preflight surface")
+        # Recreate exact old view solely from immutable graph/type-only evidence,
+        # validating every type-only source against the current pinned inventory.
+        type_raw=read(old/"type-only-evidence.json");type_only=load(old/"type-only-evidence.json")
+        require(type_raw==encode(type_only).encode() and digest(type_raw)==prior.get("type_only_evidence_sha256")
+                and len(type_only["files"])==prior.get("type_only_evidence_files"),"prior type-only evidence pin")
+        view,source_only=graph_context.expand(g,binding["candidate"],inventory,binding["evidence_requests"],
+            lambda row:type_only["files"][row["path"]]["source"].encode())
+        evidence=encode(view).encode()
+        require(source_only==type_only and read(old/"model-evidence.json")==evidence
+                and digest(evidence)==prior.get("model_evidence_sha256"),"prior expanded model evidence pin")
+        role=graph_context.PLAN_ROLE
+        prompt=graph_context.plan_prompt(snapshot["requirement"],binding["candidate"],receipt["surface"],view)
+        intent=load(old/(role+".intent.json"))
+        require(intent["messages"][-1]=={"role":"user","content":prompt}
+                and intent.get("max_tokens")==1536 and intent.get("stream") is False
+                and intent.get("cache_prompt") is False and intent.get("response_format")==response_format(role)
+                and prior.get("model_plan_prompt_bytes")==len(prompt.encode())
+                and prior.get("model_full_plan_prompt_bytes")==len(runtime_graph.verification_prompt(g,snapshot["requirement"],
+                    binding["candidate"],receipt["surface"]).encode()),"prior expanded intent binding")
+        response=read(old/(role+".response.json"));reply=object_response(response)
+        reason=graph_assertions.validation_failure(reply)
+        require(reason is not None and prior["reason"]==reason
+                and prior.get("model_plan_usage")==runtime_graph.reported_usage(old,role)
+                and len(encode(reply).encode())<=runtime_graph.MAX_COMPACT_TEST_BYTES,
+                "prior expanded response not exact recoverable validation failure")
+        # Check that the new correction question itself fits before scheduling.
+        graph_assertions.plan_prompt(snapshot["requirement"],binding["candidate"],receipt["surface"],view,reply,reason)
+        return {**binding,"graph_prompt_version":4,
+                "prior_expanded_summary_sha256":digest(read(old/"summary.json")),
+                "prior_expanded_intent_sha256":digest(read(old/(role+".intent.json"))),
+                "prior_expanded_response_sha256":digest(response),
+                "prior_expanded_evidence_sha256":digest(evidence),"prior_type_only_evidence_sha256":digest(type_raw),
+                "prior_expanded_surface":receipt["surface"],"validation_feedback":reason}
     except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
 
 

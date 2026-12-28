@@ -77,14 +77,20 @@ def response_format(role):
     if role=="decompose":
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition","schema":decomposition_schema()}}
-    if role in ("graph-verify-plan","graph-evidence-plan"):
+    if role in ("graph-verify-plan","graph-evidence-plan","graph-assertion-plan"):
         schema=test_plan_schema(verification_only=True)
         cases=schema["anyOf"][0]["properties"]["cases"]
         cases["maxItems"]=6
         case=cases["items"]
         for key in ("mocks","globals"):del case["properties"][key]
-        case["properties"]["expected"]["anyOf"]=case["properties"]["expected"]["anyOf"][:4]
-        return {"type":"json_schema","json_schema":{"name":"ibis_compact_graph_verification","schema":schema}}
+        expected=case["properties"]["expected"]
+        expected["anyOf"]=expected["anyOf"][:4]
+        if role=="graph-assertion-plan":
+            from copy import deepcopy
+            expected["anyOf"].append(closed({"all":{"type":"array","minItems":2,"maxItems":4,
+                                                   "items":deepcopy(expected["anyOf"][3])}}))
+        return {"type":"json_schema","json_schema":{"name":"ibis_grouped_graph_verification" if role=="graph-assertion-plan"
+                                                     else "ibis_compact_graph_verification","schema":schema}}
     if role in ("verify-plan","verify-plan-retry"):
         return {"type":"json_schema","json_schema":{
             "name":"ibis_behavior_verification","schema":test_plan_schema(verification_only=True)}}

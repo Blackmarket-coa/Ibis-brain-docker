@@ -435,3 +435,35 @@ remain zero. No proposal settlement or integration completion is inferred.
 This first expansion relies on explicitly cited named imports in the existing
 structured unsupported response. No claim of an unrestricted interactive
 retrieval tool, complete symbol-resolution engine or successful live repair.
+
+### BF: bounded grouped graph assertions (v4)
+
+A closed expanded-evidence v3 receipt may demonstrate a specific host-side
+pre-execution format failure: duplicate function invocation or invalid bounded
+property path. A new, single correction route is available ONLY if the original
+graph, source-only evidence, reconstructed prompt, exact model response, preflight
+and zero-check summary rebind to the same current proposal and reproduce that
+exact validation error. No baseline, tests, review, verification or admission
+may exist in that v3 attempt. No source expansion is performed by this correction.
+No timeout, unsupported response, failed behavior check, uncertain attempt or
+rejected review qualifies for it. The old receipts are immutable. V4 has no
+automatic repeat.
+
+The model receives the rejected plan as untrusted evidence, the precise
+validator feedback, the same pinned expanded context, an explicit argument
+shape example and the difference between a nested path and sibling properties.
+A new constrained response schema accepts a group of two to four distinct
+exact own-property projections, for example
+`{"all":[{"at":["version"],"equals":1},{"at":["scope"],"equals":"example"}]}`.
+Nested access still uses one path such as `["settings","enabled"]`. The host
+validates every projection using the existing contract, rejects duplicate
+invocations even with different expectation groups, and checks the actual
+preflight export surface. The versioned grouped graph harness evaluates all
+projections against the same JSON-compatible result of one real invocation;
+all must pass for the case to pass. A group is never counted as extra cases.
+The previous harness remains unchanged for reconciliation. Same runtime graph,
+sandbox, no external packages, no fixture mocks/globals, 3–6 invocations,
+5,000-byte test plan cap, 32,000-byte planning/review prompt caps and existing
+1,536/512 output budgets and timeout. The independent review role sees the
+actual checks and rejects unsupported expectations. No change to repair gates,
+admission, owner authority, deployment, or product implementation.
