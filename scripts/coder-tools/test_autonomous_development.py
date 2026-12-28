@@ -3190,3 +3190,65 @@ class NativeRuntimeTests(unittest.TestCase):
             self.assertEqual(result["state"],"original_suite_runtime_ready")
             ctx.graph_test.assert_not_called()
             ctx.original_suite_test.assert_called_once()
+
+
+class NodeOnlyBootstrapTests(unittest.TestCase):
+    def test_pnpm_bootstrap_preserves_frozen_installer(self):
+        from provision_native_vitest import INSTALL
+        self.assertIn("node /ibis-build/bootstrap_native_pnpm.mjs",INSTALL)
+        self.assertIn("node /tmp/ibis-pnpm/package/bin/pnpm.mjs install --frozen-lockfile --ignore-scripts",INSTALL)
+        self.assertNotIn("npm install",INSTALL.replace("pnpm install",""))
+        self.assertNotIn("corepack",INSTALL)
+        self.assertIn('fs.readFileSync(name).equals',INSTALL)
+
+    def test_pnpm_archive_integrity_identity_and_extraction_guards(self):
+        import io
+        import subprocess
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            def archive(name,bad=None):
+                with tarfile.open(directory/(name+".tgz"),"w:gz",format=tarfile.USTAR_FORMAT) as tar:
+                    def entry(path,content):
+                        item=tarfile.TarInfo(path);item.size=len(content)
+                        tar.addfile(item,io.BytesIO(content))
+                    entry("package/package.json",b'{"name":"pnpm","version":"11.28.8","bin":{"pnpm":"bin/pnpm.mjs"}}')
+                    entry("package/bin/pnpm.mjs",b'export {};')
+                    entry("package/dist/pnpm.mjs",b'export {};')
+                    if bad=="traversal":entry("package/../escaped",b"bad")
+                    if bad=="duplicate":entry("package/bin/pnpm.mjs",b"bad")
+                    if bad=="link":
+                        item=tarfile.TarInfo("package/link");item.type=tarfile.SYMTYPE;item.linkname="/etc/passwd";tar.addfile(item)
+            archive("valid")
+            for bad in ("traversal","duplicate","link"):archive(bad,bad)
+            script=r"""
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import assert from "node:assert/strict";
+import {metadata,verifyArchive,extractTar,packageIdentity,VERSION} from "./bootstrap_native_pnpm.mjs";
+const root=process.argv[1], hash=b=>"sha512-"+crypto.createHash("sha512").update(b).digest("base64");
+const compressed=fs.readFileSync(path.join(root,"valid.tgz")), integrity=hash(compressed);
+const meta={name:"pnpm",version:VERSION,dist:{tarball:"https://registry.npmjs.org/pnpm/-/pnpm-"+VERSION+".tgz",integrity}};
+assert.equal(metadata(meta),integrity);
+assert.throws(()=>metadata({...meta,version:"latest"}));
+assert.throws(()=>metadata({...meta,dist:{...meta.dist,tarball:"https://example.com/pnpm.tgz"}}));
+assert.throws(()=>metadata({...meta,dist:{...meta.dist,integrity:"sha512-AAAA="}}));
+assert.throws(()=>verifyArchive(compressed,hash(Buffer.from("different"))));
+const tar=verifyArchive(compressed,integrity), dest=path.join(root,"valid");
+assert.equal(extractTar(tar,dest),3);
+assert.equal(packageIdentity(dest),VERSION);
+assert.throws(()=>packageIdentity(dest,"0.0.0"));
+assert.throws(()=>extractTar(tar,dest)); // refuses a pre-existing extraction root
+for (const bad of ["traversal","duplicate","link"]) {
+  const b=fs.readFileSync(path.join(root,bad+".tgz"));
+  assert.throws(()=>extractTar(verifyArchive(b,hash(b)),path.join(root,bad)));
+}
+assert.equal(fs.existsSync(path.join(root,"escaped")),false);
+const broken=Buffer.from(tar);broken[0]^=1;
+assert.throws(()=>extractTar(broken,path.join(root,"broken")));
+assert.throws(()=>extractTar(tar.subarray(0,512),path.join(root,"truncated")));
+"""
+            result=subprocess.run(["node","--input-type=module","-e",script,tmp],
+                cwd=Path(__file__).resolve().parent,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr)
