@@ -214,7 +214,7 @@ def validate(reply,evidence):
     return steps
 
 
-def record(directory,evidence,reply):
+def proposal_data(evidence,reply):
     steps=validate(reply,evidence);pin=digest(encode(evidence).encode())
     items=[{**s,"proposal_id":"ibis-proposal-"+digest(encode([pin,i,s]).encode())}
            for i,s in enumerate(steps)]
@@ -223,6 +223,11 @@ def record(directory,evidence,reply):
               "origin":"host_scope_triage" if scope_triage(evidence)==reply else "model",
               "disposition":reply["disposition"],"reason":reply["reason"],"steps":items,
               "execution_authorized":False,"queue_modified":False,"verified_repairs":0}
+    return proposal
+
+
+def record(directory,evidence,reply):
+    proposal=proposal_data(evidence,reply)
     target=directory/"proposal.json"
     if target.exists():require(load(target)==proposal,"prior proposal identity changed")
     else:seal(target,proposal)

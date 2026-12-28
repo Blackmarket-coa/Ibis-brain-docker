@@ -1284,3 +1284,161 @@ class PlanReferenceTests(unittest.TestCase):
                 ctx.model.ask.assert_not_called()
                 self.assertEqual(result["state"],"plan_decomposed" if complete else "plan_decomposition_deferred")
                 self.assertEqual((choice[4]/"proposal.json").exists(),complete)
+
+
+class ProposalQualificationTests(unittest.TestCase):
+    def fixture(self, root, *, depends=False, protected=False):
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        ctx,rows,parent,path,item=PlanDecompositionTests().fixture(root)
+        for r in rows:parent(r).chmod(0o700)
+        choice=d.choose(ctx,rows,parent)
+        sig,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+        evidence=d.snapshot(ctx,sig,req)
+        directory=choice[4];directory.mkdir(mode=0o700)
+        steps=[{"title":"Reuse product suggestions","capability":"single_module","evidence_id":"S1-1",
+                "acceptance":"Suggest a product for a supported input","depends_on":[]}]
+        if depends:
+            steps.insert(0,{"title":"Prepare integration","capability":"integration","evidence_id":None,
+                            "acceptance":"Run the full journey","depends_on":[]})
+            steps[1]["depends_on"]=[0]
+        if protected:steps[-1]["acceptance"]="Change billing authority"
+        reply={"disposition":"proposed","reason":"fixture candidate","steps":steps}
+        seal(directory/"snapshot.json",evidence)
+        seal(directory/(d.ROLE+".intent.json"),{"messages":[{"role":"user","content":d.prompt(evidence)}]})
+        seal(directory/(d.ROLE+".response.json"),self.response(reply))
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            result=run_decomposition(ctx,None,choice)
+        self.assertEqual(result["state"],"plan_decomposed")
+        ctx.model.ask.assert_not_called()
+        ctx.harness=(Path(__file__).parent/"autonomous_test_clock.mjs").read_bytes()
+        return ctx,rows,parent,choice,path
+
+    @staticmethod
+    def response(reply):
+        return {"choices":[{"finish_reason":"stop","message":{"content":encode(reply)}}]}
+
+    def execute(self, root, *, pass_red=False, reject_review=False, cancel=False):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import Mock,patch
+        import subprocess
+        ctx,rows,parent,old,path=self.fixture(root)
+        choice=q.choose(ctx,rows,parent)
+        self.assertIsNotNone(choice)
+        row,pr,binding,directory=choice
+        spec={"requirement":"Return a suggestion for a known resource",
+              "cases":[{"id":"known","kind":"red","export":"productSuggestions","args":["land"],
+                        "expected":{"return":[] if pass_red else ["product"]}},
+                       {"id":"empty","kind":"preserve","export":"productSuggestions","args":[""],"expected":{"return":[]}},
+                       {"id":"unknown","kind":"preserve","export":"productSuggestions","args":["unknown"],"expected":{"return":[]}}]}
+        prompts=[]
+        def ask(folder,role,task):
+            prompts.append((role,task))
+            if role in ("test-plan","test-plan-retry"):reply=spec
+            elif role=="test-review":reply={"approve":not reject_review,"reason":"fixture review"}
+            else:raise AssertionError("unexpected role "+role)
+            seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+            seal(folder/(role+".response.json"),self.response(reply))
+            return reply
+        ctx.model.ask.side_effect=ask
+        # Execute actual clock-harness VM logic against this tiny known fixture
+        # (the fixed compiled form is not model-generated). No production test.
+        def test(folder,source,tests,plan):
+            self.assertEqual(source,b"export function productSuggestions() { return []; }\n")
+            code="import {runCompiled} from './autonomous_test_clock.mjs'; console.log(JSON.stringify(runCompiled('exports.productSuggestions=()=>[]',[],JSON.parse(process.argv[1]))));"
+            out=subprocess.check_output(["node","--input-type=module","-e",code,encode(plan)],
+                                        cwd=Path(__file__).parent,timeout=20)
+            return {**json.loads(out),"hashes":{"A":digest(source),"B":digest(tests)}}
+        ctx.test=Mock(side_effect=test)
+        original={p:p.read_bytes() for p in pr.rglob("*.json")}
+        if cancel:rows[row["request"]]["status"]="cancelled"
+        with patch("run_autonomous_development.queue_rows",return_value=rows), \
+             patch("run_autonomous_development.create_followup") as create, \
+             patch("run_autonomous_development.handoff") as handoff, \
+             patch("run_autonomous_development.admission") as admission:
+            result=run_proposal_qualification(ctx,None,choice)
+            for f in (create,handoff,admission):f.assert_not_called()
+        for p,raw in original.items():self.assertEqual(p.read_bytes(),raw)
+        self.assertFalse((pr/"plan.json").exists())
+        self.assertEqual(result["verified_repairs"],0)
+        for k in ("queue_modified","github_writes","production_modified","deployment_authorized","execution_authorized"):
+            self.assertFalse(result[k])
+        self.assertIsNone(q.choose(ctx,rows,parent))
+        if cancel:
+            ctx.model.ask.assert_not_called();ctx.test.assert_not_called()
+            self.assertIn("parent state",result["reason"]);return
+        self.assertIn("UNTRUSTED",prompts[0][1])
+        if pass_red:
+            self.assertEqual(result["state"],"proposal_qualification_deferred")
+            self.assertEqual([r for r,_ in prompts],["test-plan","test-plan-retry"])
+            self.assertIn("baseline must reproduce",result["reason"])
+        elif reject_review:
+            self.assertEqual(result["state"],"proposal_qualification_deferred")
+            self.assertIn("test plan review rejected",result["reason"])
+        else:
+            self.assertEqual(result["state"],"proposal_qualified")
+            self.assertEqual([r for r,_ in prompts],["test-plan","test-review"])
+            self.assertEqual(result["qualified_plan_sha256"],digest((directory/"plan.json").read_bytes()))
+            plan=load(directory/"plan.json")
+            self.assertEqual(plan["qualification"],binding)
+            self.assertEqual(plan["baseline"]["checks"],{"known":False,"empty":True,"unknown":True})
+            from run_autonomous_development import admit_audit,handoff
+            for fn in (admit_audit,handoff):
+                with self.assertRaisesRegex(ValueError,"qualification cannot"):
+                    fn(ctx,{"request":row["request"]},directory,plan)
+
+    def test_qualify_actual_fixture_without_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:self.execute(Path(tmp))
+
+    def test_already_passing_red_cannot_qualify(self):
+        with tempfile.TemporaryDirectory() as tmp:self.execute(Path(tmp),pass_red=True)
+
+    def test_reviewer_rejection_cannot_qualify(self):
+        with tempfile.TemporaryDirectory() as tmp:self.execute(Path(tmp),reject_review=True)
+
+    def test_owner_cancellation_before_inference(self):
+        with tempfile.TemporaryDirectory() as tmp:self.execute(Path(tmp),cancel=True)
+
+    def test_dependent_and_protected_steps_not_selected(self):
+        from development_agent import proposal_qualification as q
+        for kwargs in ({"depends":True},{"protected":True}):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,_,_=self.fixture(Path(tmp),**kwargs)
+                self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_tampered_proposal_intent_and_changed_source_rejected(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import load
+        for variant in ("proposal","intent","blob","head","admitted"):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,old,path=self.fixture(Path(tmp))
+                if variant=="proposal":
+                    file=old[4]/"proposal.json";data=load(file);data["steps"][0]["acceptance"]="Other behavior";file.write_text(encode(data))
+                elif variant=="intent":
+                    file=old[4]/"decompose-v2.intent.json";data=load(file);data["messages"][-1]["content"]="other";file.write_text(encode(data))
+                elif variant=="blob":ctx.inventory[path]["sha"]="b"*40
+                elif variant=="head":ctx.head="b"*40
+                else:rows[old[2]]["admitted"]=True
+                self.assertIsNone(q.choose(ctx,rows,parent),variant)
+
+    def test_uncertain_qualification_is_not_reissued(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old,path=self.fixture(Path(tmp))
+            choice=q.choose(ctx,rows,parent);directory=choice[3]
+            directory.parent.mkdir(mode=0o700);directory.mkdir(mode=0o700)
+            seal(directory/"test-plan.intent.json",{"fixture":"possibly issued"})
+            prior=(directory/"test-plan.intent.json").read_bytes()
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                data=run_proposal_qualification(ctx,None,choice)
+            self.assertIn("uncertain prior qualification",data["reason"])
+            ctx.model.ask.assert_not_called()
+            self.assertEqual((directory/"test-plan.intent.json").read_bytes(),prior)
+            self.assertIsNone(q.choose(ctx,rows,parent))
