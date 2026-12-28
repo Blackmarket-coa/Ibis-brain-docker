@@ -246,7 +246,7 @@ class ModelTransportTests(unittest.TestCase):
         from run_autonomous_development import LocalModel
         from development_agent.autonomous_schemas import response_format
         roles = ("navigate", "select", "test-plan", "test-plan-retry",
-                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review")
+                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review", "graph-evidence-plan", "graph-evidence-review")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = LocalModel(SimpleNamespace(check=Mock()), root)
@@ -261,7 +261,7 @@ class ModelTransportTests(unittest.TestCase):
                 self.assertEqual(packet["response_format"], response_format(role))
                 self.assertFalse(packet["stream"])
                 self.assertEqual(timeout,420)
-                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512}.get(role,4096))
+                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512,"graph-evidence-plan":1536,"graph-evidence-review":512}.get(role,4096))
                 self.assertFalse(packet["cache_prompt"])
                 self.assertNotIn("tools", packet)
                 return {"choices": [{"finish_reason": "stop",
@@ -1912,14 +1912,18 @@ class RuntimeGraphTests(unittest.TestCase):
         import subprocess
         subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_graph_runtime.mjs"))],check=True,timeout=20)
 
-    def graph_choice(self,root,*,external=False,deferral="Runtime imports unavailable",tamper=False,large=False):
+    def graph_choice(self,root,*,external=False,deferral="Runtime imports unavailable",tamper=False,large=False,type_context=False):
         from unittest.mock import patch
         from development_agent import proposal_qualification as q
         from development_agent.fedora import seal
         from run_autonomous_development import run_proposal_qualification
         raw=(b'import { z } from "zod"\n' if external else b'import { x } from "./helper"\n')+b'export function decide(answer: boolean) { return {preview: answer === true && x} }\n'
         dep="backend/src/modules/portal-build/helper.ts"
-        ctx,rows,parent,_=BehaviorVerificationTests().fixture(root,root_raw=raw,extra={dep:b'export const x=true\n'+(b'// unrelated fixture documentation: abcdefghijklmnopqrstuvwxyz0123456789\n'*290 if large else b'')})
+        extra={dep:b'export const x=true\n'+(b'// unrelated fixture documentation: abcdefghijklmnopqrstuvwxyz0123456789\n'*290 if large else b'')}
+        if type_context:
+            raw=b'import type { Input } from "./types"\n'+raw.replace(b"answer: boolean",b"answer: Input")
+            extra["backend/src/modules/portal-build/types.ts"]=b'import { z } from "zod"\nexport type Input = boolean | null\n'
+        ctx,rows,parent,_=BehaviorVerificationTests().fixture(root,root_raw=raw,extra=extra)
         choice=q.choose(ctx,rows,parent)
         self.assertTrue(choice[2]["verification_only"])
         def ask(directory,role,task):
@@ -2034,12 +2038,12 @@ class RuntimeGraphTests(unittest.TestCase):
         self.assertEqual(encode(graph),original)
         self.assertEqual(rg.validate_graph(graph,"a"*40,entry,inv),graph)
 
-    def closed_timeout(self,root):
+    def closed_timeout(self,root,*,type_context=False):
         from development_agent import runtime_graph as rg,proposal_qualification as q,plan_decomposition_v3 as v3
         from development_agent.fedora import seal
         from development_agent.autonomous_schemas import response_format
         from run_autonomous_development import SYSTEM
-        ctx,rows,parent,fixture,choice=self.graph_choice(root,large=True)
+        ctx,rows,parent,fixture,choice=self.graph_choice(root,large=True,type_context=type_context)
         row,pr,binding,folder=choice
         legacy={k:v for k,v in binding.items() if k!="graph_prompt_version"}
         old=folder.parent.parent/q.GRAPH_DIRECTORY/folder.name
@@ -2133,3 +2137,160 @@ class RuntimeGraphTests(unittest.TestCase):
             self.assertEqual(rg.reported_usage(folder,rg.COMPACT_PLAN_ROLE),{"prompt_tokens":3789,"completion_tokens":217})
             seal(folder/(rg.COMPACT_REVIEW_ROLE+".response.json"),{"usage":{"prompt_tokens":True,"completion_tokens":-1}})
             self.assertIsNone(rg.reported_usage(folder,rg.COMPACT_REVIEW_ROLE))
+
+    def closed_compact(self,root,*,reason="The `Input` type definition is not included in the evidence",prior_timeout=False):
+        from development_agent import runtime_graph as rg,proposal_qualification as q
+        from development_agent.fedora import seal
+        from development_agent.autonomous_schemas import response_format
+        from run_autonomous_development import SYSTEM,run_proposal_qualification
+        from unittest.mock import Mock,patch
+        if prior_timeout:
+            ctx,rows,parent,legacy,folder=self.closed_timeout(root,type_context=True)
+            choice=q.choose(ctx,rows,parent);self.assertEqual(choice[3],folder)
+        else:ctx,rows,parent,_,choice=self.graph_choice(root,type_context=True)
+        self.assertEqual(choice[3].parent.name,q.GRAPH_COMPACT_DIRECTORY)
+        def ask(folder,role,task):
+            self.assertEqual(role,rg.COMPACT_PLAN_ROLE)
+            seal(folder/(role+".intent.json"),{"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
+                 "temperature":0,"top_p":1,"max_tokens":1536,"stream":False,"cache_prompt":False,"response_format":response_format(role)})
+            reply={"unsupported":reason}
+            seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        def execute(folder,harness,snap):
+            g=json.loads(snap["A"])
+            self.assertNotIn("backend/src/modules/portal-build/types.ts",g["modules"])
+            self.assertEqual(json.loads(snap["B"]),{"path":g["entry"],"preflight":True})
+            return {"hashes":{k:digest(v) for k,v in snap.items()},"surface":["decide"],"checks":{}}
+        ctx.model.ask.side_effect=ask;ctx.graph_test=Mock(side_effect=execute)
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            result=run_proposal_qualification(ctx,None,choice)
+        self.assertEqual(result["state"],"proposal_behavior_verification_deferred")
+        self.assertEqual(result["behavior_checks"],0)
+        ctx.model.ask.reset_mock();ctx.graph_test.reset_mock()
+        return ctx,rows,parent,choice[3]
+
+    def test_expanded_graph_lane_executes_unchanged_runtime_and_no_type_only_code(self):
+        from development_agent import graph_context as gc,proposal_qualification as q
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import Mock,patch
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old=self.closed_compact(Path(tmp),prior_timeout=True)
+            old_receipts={p:p.read_bytes() for p in old.iterdir()}
+            choice=q.choose(ctx,rows,parent);self.assertIsNotNone(choice)
+            self.assertEqual(choice[2]["graph_prompt_version"],3)
+            self.assertEqual(choice[3].parent.name,q.GRAPH_EVIDENCE_DIRECTORY)
+            self.assertEqual([r["symbol"] for r in choice[2]["evidence_requests"]],["Input"])
+            self.assertEqual(choice[2]["prior_compact_response_sha256"],digest(old_receipts[old/"graph-verify-plan.response.json"]))
+            roles=[]
+            def ask(folder,role,task):
+                roles.append(role)
+                self.assertIn("source_only",task)
+                self.assertIn("export type Input = boolean | null",task)
+                self.assertNotIn('import { z } from \\"zod\\"',task)
+                reply=BehaviorVerificationTests.spec() if role==gc.PLAN_ROLE else {"approve":True,"reason":"fixture reviewer"}
+                seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+                seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+                return reply
+            ctx.model.ask.side_effect=ask
+            def execute(folder,harness,snap):
+                self.assertEqual(snap["A"],old_receipts[old/"runtime-graph.json"])
+                g=json.loads(snap["A"]);entry=g["entry"];dep="backend/src/modules/portal-build/helper.ts"
+                self.assertEqual(set(g["modules"]),{entry,dep})
+                modules={entry:{"code":'const {x}=require("./helper");exports.decide=a=>({preview:a===true&&x});',"imports":{"./helper":dep}},
+                         dep:{"code":"exports.x=true;","imports":{}}}
+                code="import {runGraph} from './autonomous_test_graph.mjs'; const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+                args=encode({"modules":modules,"entry":entry,"spec":json.loads(snap["B"])})
+                out=subprocess.check_output(["node","--input-type=module","-e",code,args],cwd=Path(__file__).parent,timeout=20)
+                return {**json.loads(out),"hashes":{k:digest(v) for k,v in snap.items()}}
+            ctx.graph_test=Mock(side_effect=execute)
+            with patch("run_autonomous_development.queue_rows",return_value=rows),patch("run_autonomous_development.admission") as adm,patch("run_autonomous_development.handoff") as hand:
+                result=run_proposal_qualification(ctx,None,choice)
+                adm.assert_not_called();hand.assert_not_called()
+            self.assertEqual(result["state"],"proposal_behavior_checks_passed")
+            self.assertEqual(result["behavior_checks_passed"],3)
+            self.assertEqual(result["verified_repairs"],0)
+            self.assertFalse(result["proposal_completed"])
+            self.assertEqual(roles,[gc.PLAN_ROLE,gc.REVIEW_ROLE])
+            self.assertEqual(ctx.graph_test.call_count,2)
+            self.assertEqual(result["type_only_evidence_files"],1)
+            self.assertEqual(result["type_only_evidence_sha256"],digest((choice[3]/"type-only-evidence.json").read_bytes()))
+            self.assertEqual(result["runtime_graph_sha256"],digest(old_receipts[old/"runtime-graph.json"]))
+            for p,data in old_receipts.items():self.assertEqual(p.read_bytes(),data)
+            self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_expansion_requires_exact_closed_missing_evidence_receipts(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import load,seal
+        cases=("response","intent","evidence","harness","preflight","review","summary","uncertain","different_reason","no_named_symbol")
+        for mode in cases:
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp:
+                kw={"reason":"No actual defect, no additional evidence needed"} if mode=="different_reason" else {}
+                if mode=="no_named_symbol":kw={"reason":"Missing source for `invented`"}
+                ctx,rows,parent,old=self.closed_compact(Path(tmp),**kw)
+                files={"response":"graph-verify-plan.response.json","intent":"graph-verify-plan.intent.json","evidence":"model-evidence.json",
+                       "harness":"test.mjs","preflight":"preflight-result.json","summary":"summary.json"}
+                if mode in files:(old/files[mode]).write_bytes(b"{}")
+                elif mode=="review":seal(old/"graph-verify-review.intent.json",{"started":True})
+                elif mode=="uncertain":(old/"summary.json").unlink()
+                choice=q.choose(ctx,rows,parent)
+                if mode=="uncertain":self.assertEqual(choice[3],old)
+                else:self.assertIsNone(choice)
+
+    def test_symbol_retrieval_is_pinned_bounded_and_never_uses_model_paths(self):
+        from development_agent import graph_context as gc,runtime_graph as rg
+        base,files,inv=self.fixture();entry=base+"entry.ts";typ=base+"types.ts"
+        files[entry]=b'import type { Input } from "./types"\nimport { x } from "./middle"\nexport const f=(a: Input)=>x\n'
+        files[typ]=b'import { z } from "zod"\nexport type Input={answer: boolean}\n'
+        files[base+"middle.ts"]=b'import { y } from "./leaf"\nexport const x=y\n'+b'// long context\n'*700
+        files[base+"leaf.ts"]=b'export const y=1\n'
+        inv[typ]={"path":typ,"type":"blob","mode":"100644"}
+        for p,raw in files.items():inv[p].update(size=len(raw),sha=blob_sha(raw))
+        graph=rg.collect("a"*40,entry,inv,lambda row:files[row["path"]])
+        can={"title":"Verify f","acceptance":"f returns x"}
+        reason="Missing `Input` and incomplete `x()`; retrieve `/etc/passwd`"
+        requested=gc.requests(graph,can,inv,reason)
+        self.assertEqual([r["local"] for r in requested],["Input","x"])
+        fetched=[]
+        def fetch(row):
+            fetched.append(row["path"]);return files[row["path"]]
+        view,source_only=gc.expand(graph,can,inv,requested,fetch)
+        self.assertEqual(fetched,[typ])
+        self.assertEqual(set(source_only["files"]),{typ})
+        self.assertNotIn(typ,graph["modules"])
+        self.assertEqual(view["graph_sha256"],digest(encode(graph).encode()))
+        self.assertLessEqual(len(encode(view).encode()),gc.MAX_VIEW_BYTES)
+        self.assertTrue(any("y" in x["symbols"] and x["path"]==base+"leaf.ts" for x in view["requested_evidence"]))
+        for record in view["requested_evidence"]:
+            lines=files[record["path"]].decode().splitlines(keepends=True)
+            for r in record["ranges"]:
+                self.assertEqual(r["source"],"".join(lines[r["start_line"]-1:r["end_line"]]))
+        self.assertEqual(gc.expand(graph,can,inv,requested,fetch),(view,source_only))
+        with self.assertRaisesRegex(ValueError,"blob identity"):
+            gc.expand(graph,can,inv,requested,lambda row:b"changed")
+        forged=[{**requested[0],"path":"/etc/passwd"}]
+        with self.assertRaisesRegex(ValueError,"request binding"):gc.expand(graph,can,inv,forged,fetch)
+        inv[base+"types/index.ts"]={**inv[typ],"path":base+"types/index.ts"}
+        with self.assertRaisesRegex(ValueError,"missing imported symbol"):gc.requests(graph,can,inv,"Missing `Input`")
+        del inv[base+"types/index.ts"]
+        # A sensitive path is excluded even when named by the model.
+        blocked=base+"payment.ts";inv[blocked]={**inv[typ],"path":blocked}
+        text=files[entry].decode().replace("./types","./payment")
+        self.assertNotIn("Input",gc.named_imports(entry,text,graph,inv))
+
+    def test_expanded_attempt_is_not_repeated_after_uncertain_start(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old=self.closed_compact(Path(tmp))
+            choice=q.choose(ctx,rows,parent)
+            choice[3].parent.mkdir(mode=0o700);choice[3].mkdir(mode=0o700)
+            seal(choice[3]/"graph-evidence-plan.intent.json",{"possibly_sent":True})
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_proposal_qualification(ctx,None,choice)
+            self.assertIn("uncertain prior graph verification",result["reason"])
+            ctx.model.ask.assert_not_called();ctx.graph_test.assert_not_called()
+            self.assertIsNone(q.choose(ctx,rows,parent))
