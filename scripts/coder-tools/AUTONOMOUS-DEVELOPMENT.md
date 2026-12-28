@@ -389,3 +389,49 @@ This is read-only behavior verification, not a repair or integration proof.
 Evaluate further evidence retrieval, source-versioned symbol ranking,
 prompt-cache reuse and semantic reranking only against measured gaps and
 held-out checks; no changes to shared engine cache or installed models here.
+
+### One bounded graph evidence expansion v3
+
+The first real v2 inference finished: 4,193 prompt and 166 completion tokens,
+15,689 compact planning bytes versus 64,159 full bytes; about 109 seconds
+between sealed intent and response. It honestly deferred on missing imported
+type/dependency contracts rather than guessing valid test inputs. A compact
+view is therefore a useful first pass, not a guarantee of sufficient evidence.
+
+A new `behavior-runtime-graph-v3` lane handles an explicit, initial v2
+missing-evidence deferral once. Host revalidates the complete original
+binding, graph, harness, preflight, exact compact evidence, request and
+structured response, zero checks/repairs and absence of review/tests. Exact
+local named import identifiers cited in backticks (optionally followed by
+literal empty parentheses) in the model's missing-evidence reason become
+lookup hints, not paths, code, commands or new authority. Resolve only
+unambiguous same-project eligible pinned source against the existing tree;
+reject protected paths, ambiguity, absent/unsupported evidence, and
+already-complete files. No arbitrary repository search or model-specified
+filesystem paths. At most four requested imports, two extra type-only files
+with 32,000 aggregate source bytes, and two simple aliases into the already
+validated runtime closure. Runtime dependencies must already be in that
+closure. Type-only sources are fetched, hash-checked, and sealed as
+`type-only-evidence.json` for source audit; they never compile, initialize,
+get added to the graph, or widen package/runtime access.
+
+The second evidence view uses exact numbered contiguous source-line ranges
+around selected declarations and bounded related named imports. A complete
+small runtime dependency may replace its excerpts where it fits; partial
+ranges are never advertised as complete AST or complete behavior contracts.
+The compact entry and non-duplicated original excerpts remain where they fit.
+Serialized expanded evidence is capped at 22,000 bytes, user planning/review
+messages at 28,000/32,000 bytes, with the same 1,536/512 completion limits,
+3–6 preserve-only checks, no fixtures, unchanged 420-second timeout and
+disabled prompt caching. The new separate roles return ordinary constrained
+test JSON or an explicit deferral; no further evidence retry is available.
+If prior receipts, source blob or head/owner state change, the attempt
+defers. Uncertain requests close without reissue. A real verification still
+requires the unchanged graph harness, actual bound baseline, and separate
+model review. New summaries record request bindings, optional actual usage,
+model evidence and exact type-only receipt hash/count, and verified repairs
+remain zero. No proposal settlement or integration completion is inferred.
+
+This first expansion relies on explicitly cited named imports in the existing
+structured unsupported response. No claim of an unrestricted interactive
+retrieval tool, complete symbol-resolution engine or successful live repair.

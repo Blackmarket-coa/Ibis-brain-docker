@@ -77,7 +77,7 @@ def response_format(role):
     if role=="decompose":
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition","schema":decomposition_schema()}}
-    if role=="graph-verify-plan":
+    if role in ("graph-verify-plan","graph-evidence-plan"):
         schema=test_plan_schema(verification_only=True)
         cases=schema["anyOf"][0]["properties"]["cases"]
         cases["maxItems"]=6

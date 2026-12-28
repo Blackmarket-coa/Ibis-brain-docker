@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import plan_decomposition as v1, plan_decomposition_v2 as v2, plan_decomposition_v3 as v3
-from . import runtime_graph
+from . import runtime_graph, graph_context
 from .autonomous_schemas import response_format
 from .autonomous import MAX_SOURCE, SENSITIVE, object_response, validate_tests, test_receipt, red_green_baseline
 from .fedora import load, read
@@ -20,6 +20,7 @@ DIRECTORY = "qualification-v1"
 VERIFY_DIRECTORY = "behavior-verification-v1"
 GRAPH_DIRECTORY = "behavior-runtime-graph-v1"
 GRAPH_COMPACT_DIRECTORY = "behavior-runtime-graph-v2"
+GRAPH_EVIDENCE_DIRECTORY = "behavior-runtime-graph-v3"
 VERSION = 1
 
 
@@ -173,9 +174,13 @@ def route_binding(snapshot, proposal, step, inventory, parent):
             compact_dir=planner_dir/GRAPH_COMPACT_DIRECTORY/binding["proposal_id"]
             if previous.exists() and any(previous.iterdir()):
                 compact=compact_timeout_binding(graph,previous,snapshot,inventory)
-                if compact is not None:return compact,compact_dir
-                return graph,previous
-            return {**graph,"graph_prompt_version":2},compact_dir
+                if compact is None:return graph,previous
+            else:compact={**graph,"graph_prompt_version":2}
+            if (compact_dir/"summary.json").exists():
+                expanded=expanded_evidence_binding(compact,compact_dir,snapshot,inventory)
+                if expanded is not None:
+                    return expanded,planner_dir/GRAPH_EVIDENCE_DIRECTORY/binding["proposal_id"]
+            return compact,compact_dir
     return verify,directory
 
 
@@ -258,6 +263,66 @@ def compact_timeout_binding(binding,old,snapshot,inventory):
         return {**binding,"graph_prompt_version":2,"prior_graph_summary_sha256":digest(read(old/"summary.json")),
                 "prior_graph_intent_sha256":digest(read(old/"verify-plan.intent.json")),
                 "prior_graph_sha256":digest(raw)}
+    except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
+
+
+def expanded_evidence_binding(binding,old,snapshot,inventory):
+    """Only the exact closed v2 missing-contract response can seed v3 evidence."""
+    try:
+        prior=load(old/"summary.json")
+        require(load(old/"binding.json")==binding
+                and prior.get("state")=="proposal_behavior_verification_deferred"
+                and prior.get("graph_prompt_version")==2 and prior.get("qualification_version")==VERSION
+                and prior.get("runtime_graph") is True and prior.get("verification_only") is True
+                and all(prior.get(k)==binding[k] for k in ("parent_request","base_commit","proposal_id","path"))
+                and prior.get("proposal_completed") is False
+                and all(prior.get(k)==0 for k in ("behavior_checks","behavior_checks_passed","behavior_fixture_cases","verified_repairs","model_review_prompt_bytes"))
+                and prior.get("model_review_usage") is None and prior.get("behavior_plan_sha256") is None
+                and prior.get("qualified_plan_sha256") is None
+                and all(prior.get(k) is False for k in ("execution_authorized","queue_modified","github_writes",
+                    "production_modified","deployment_authorized"))
+                and not any((old/p).exists() for p in ("graph-verify-review.intent.json","graph-verify-review.response.json",
+                    "tests.json","baseline-result.json","verification.json","plan.json")),
+                "prior compact graph not an initial settled evidence deferral")
+        raw=read(old/"runtime-graph.json");g=load(old/"runtime-graph.json")
+        require(raw==encode(g).encode() and digest(raw)==prior.get("runtime_graph_sha256")
+                and len(g["modules"])==prior.get("runtime_graph_modules")
+                and ("prior_graph_sha256" not in binding or binding["prior_graph_sha256"]==digest(raw)),
+                "prior compact graph pin")
+        runtime_graph.validate_graph(g,binding["base_commit"],binding["path"],inventory)
+        require(g["modules"][binding["path"]]["blob"]==binding["blob"] and
+                binding["candidate"]["evidence_ref"]["quote"] in g["modules"][binding["path"]]["source"],
+                "prior compact graph source citation")
+        require(read(old/"test.mjs")==read(Path(__file__).resolve().parents[1]/"autonomous_test_graph.mjs"),
+                "prior compact graph harness pin")
+        preflight=encode({"path":binding["path"],"preflight":True}).encode()
+        require(read(old/"preflight.json")==preflight,"prior compact preflight identity")
+        receipt=test_receipt(load(old/"preflight-result.json"),raw,preflight,{"cases":[]})
+        require(receipt["surface"],"prior compact preflight surface")
+        evidence=encode(runtime_graph.compact_view(g,binding["candidate"])).encode()
+        require(read(old/"model-evidence.json")==evidence and digest(evidence)==prior.get("model_evidence_sha256"),
+                "prior compact model evidence pin")
+        role=runtime_graph.COMPACT_PLAN_ROLE
+        intent=load(old/(role+".intent.json"))
+        prompt=runtime_graph.verification_prompt(g,snapshot["requirement"],binding["candidate"],receipt["surface"],compact=True)
+        require(intent["messages"][-1]=={"role":"user","content":prompt}
+                and intent.get("max_tokens")==1536 and intent.get("stream") is False
+                and intent.get("cache_prompt") is False and intent.get("response_format")==response_format(role)
+                and prior.get("model_plan_prompt_bytes")==len(prompt.encode())
+                and prior.get("model_full_plan_prompt_bytes")==len(runtime_graph.verification_prompt(g,snapshot["requirement"],
+                    binding["candidate"],receipt["surface"]).encode()),"prior compact intent binding")
+        response=read(old/(role+".response.json"));reply=object_response(response)
+        reason=reply.get("unsupported")
+        require(set(reply)=={"unsupported"} and type(reason) is str and 0<len(reason)<=1000
+                and prior["reason"]=="TestPlanDeferred: "+("test engineer deferred: "+reason)[:400]
+                and prior.get("model_plan_usage")==runtime_graph.reported_usage(old,role),
+                "prior compact response not settled deferral")
+        selected=graph_context.requests(g,binding["candidate"],inventory,reason)
+        return {**binding,"graph_prompt_version":3,"prior_graph_sha256":digest(raw),
+                "prior_compact_summary_sha256":digest(read(old/"summary.json")),
+                "prior_compact_intent_sha256":digest(read(old/(role+".intent.json"))),
+                "prior_compact_response_sha256":digest(response),
+                "prior_compact_evidence_sha256":digest(evidence),"evidence_requests":selected}
     except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
 
 
