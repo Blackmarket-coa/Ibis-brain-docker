@@ -59,7 +59,20 @@ def decomposition_schema():
                    "steps":{"type":"array","maxItems":3,"items":step}})
 
 
+def decomposition_reference_schema():
+    schema=decomposition_schema()
+    step=schema["properties"]["steps"]["items"]
+    del step["properties"]["path"]
+    del step["properties"]["source_quote"]
+    step["properties"]["evidence_id"]={"anyOf":[{"type":"string","pattern":"^S[1-4]-[1-9][0-9]{0,2}$"},{"type":"null"}]}
+    step["required"]=[key for key in step["properties"]]
+    return schema
+
+
 def response_format(role):
+    if role=="decompose-v2":
+        return {"type":"json_schema","json_schema":{
+            "name":"ibis_plan_decomposition_reference","schema":decomposition_reference_schema()}}
     if role=="decompose":
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition","schema":decomposition_schema()}}

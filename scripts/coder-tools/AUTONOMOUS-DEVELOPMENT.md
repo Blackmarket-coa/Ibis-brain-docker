@@ -157,3 +157,34 @@ authorship, review and owner settlement have passed.
 
 The read-only queue snapshot also explicitly closes its SQLite connection
 after success or failure; no schema, queue status or owner authority changes.
+
+## Plan decomposition v2 — pinned evidence references
+
+The first two live v1 decomposition attempts rejected the model's free-form
+source citations. In one real proposal the inspected file was `feature-flags.tsx`
+but the model emitted `feature-flags.ts`. Therefore new proposals use
+host-generated short reference IDs (such as S1-1) for exact, bounded (at most
+500 characters) excerpts. References are scoped to the frozen evidence and
+never span a synthetic preview gap. The host resolves the path, pinned blob,
+and literal excerpt; the model cannot submit another path or quote. Provenance
+does not prove the proposed behavior is missing or that a repair is needed.
+Future qualification still requires independent test evidence.
+
+A protected parent requirement (for example identity, billing, authorization
+or production deployment) is routed deterministically to owner decision,
+without a model call or unrelated source reads. Current single-module planning
+also conservatively excludes JSX files and feature-flag modules; UI interaction
+and flag authority require the separately qualified integration/owner scope.
+A non-executable capability may cite an inspected reference as evidence, but
+never receives a write path. Plan outputs are still read-only.
+
+New receipts are stored under `decomposition-v2/`, with separate
+`decompose-v2.intent.json` and response. The worker may make one new versioned
+proposal for a v1 source-evidence rejection only if its exact old snapshot,
+prompt, complete sealed response and rejection can be revalidated. Completed
+v1 proposals, uncertain requests, admitted records and other failures are not
+restarted. Already started v1 work may reconcile only under the original
+schema and prompt. The original summary, model output and all prior repair
+evidence are retained. The summary distinguishes host scope triage
+(`plan_scope_triages`, `proposal_origin`) from actual model proposals
+(`plan_model_decomposition_proposals`). Both remain distinct from repairs.
