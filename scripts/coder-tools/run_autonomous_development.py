@@ -21,6 +21,7 @@ from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_respo
     validate_tests, apply_edits, test_receipt, red_green_baseline, candidate_green, review_ok)
 from development_agent.autonomous_schemas import response_format
 from development_agent import plan_decomposition as decomposition
+from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -788,8 +789,11 @@ def prescreen_audits(ctx,audits,result_root):
 def run_decomposition(ctx, api, choice):
     """One read-only planning pass; not an admission or a repair retry."""
     _, _, request, row, directory = choice
+    require(directory.name in ("decomposition-v1",decomposition_v2.DIRECTORY),"decomposition directory version")
+    planner=decomposition_v2 if directory.name==decomposition_v2.DIRECTORY else decomposition
+    role=decomposition_v2.ROLE if planner is decomposition_v2 else "decompose"
     ctx.guard.check();private_dir(directory)
-    started=time.monotonic()
+    started=time.monotonic();origin=None
     try:
         current_row(ctx.owner,request,"paused",False)
         signal,requirement=signal_data(row,api,ctx.source,ctx.inventory)
@@ -797,18 +801,22 @@ def run_decomposition(ctx, api, choice):
         evidence_path=directory/"snapshot.json"
         if evidence_path.exists():
             evidence=load(evidence_path)
-            require(evidence["parent_request"]==request and evidence["base_commit"]==ctx.head
+            require(evidence["version"]==planner.VERSION and evidence["parent_request"]==request and evidence["base_commit"]==ctx.head
                     and evidence["requirement"]==requirement and evidence["plan_path"]==signal["evidence"]["path"]
                     and evidence["item_sha256"]==signal["evidence"]["item_sha256"]
                     and evidence["plan_blob"]==ctx.inventory[evidence["plan_path"]]["sha"],"decomposition snapshot binding")
         else:
-            evidence=decomposition.snapshot(ctx,signal,requirement)
+            evidence=planner.snapshot(ctx,signal,requirement)
             seal(evidence_path,evidence)
         current_row(ctx.owner,request,"paused",False);ctx.guard.check()
-        task=decomposition.prompt(evidence)
-        intent=directory/"decompose.intent.json"
-        response=directory/"decompose.response.json"
-        if intent.exists():
+        task=planner.prompt(evidence)
+        intent=directory/(role+".intent.json")
+        response=directory/(role+".response.json")
+        triage=decomposition_v2.scope_triage(evidence) if planner is decomposition_v2 else None
+        if triage is not None:
+            require(not intent.exists() and not response.exists(),"protected plan has prior unexpected inference")
+            reply=triage
+        elif intent.exists():
             # Never reissue a possibly completed inference. Recover only its
             # exact sealed response. This does not reopen the BF repair.
             require(response.is_file() and load(intent)["messages"][-1]=={"role":"user","content":task},
@@ -816,11 +824,11 @@ def run_decomposition(ctx, api, choice):
             reply=object_response(read(response))
         else:
             require(not response.exists(),"orphaned decomposition response")
-            reply=ctx.model.ask(directory,"decompose",task)
+            reply=ctx.model.ask(directory,role,task)
         current_row(ctx.owner,request,"paused",False);ctx.guard.check()
         require(ctx.source.ref("main")==ctx.head,"decomposition head changed")
-        proposal=decomposition.record(directory,evidence,reply)
-        status="plan_decomposed";reason=proposal["disposition"]
+        proposal=planner.record(directory,evidence,reply)
+        status="plan_decomposed";reason=proposal["disposition"];origin=proposal.get("origin","model")
         steps=len(proposal["steps"])
         capability_gaps=sum(x["capability"]!="single_module" for x in proposal["steps"])
     except ReadThrottled:
@@ -831,6 +839,7 @@ def run_decomposition(ctx, api, choice):
         status="plan_decomposition_deferred";reason=type(exc).__name__+": "+str(exc)[:400]
         steps=capability_gaps=0
     data={"stage":"BF","state":status,"parent_request":request,"base_commit":ctx.head,
+          "decomposition_version":planner.VERSION,"proposal_origin":origin,
           "reason":reason,"proposal_steps":steps,"capability_gaps":capability_gaps,
           "verified_repairs":0,"queue_modified":False,"github_writes":False,
           "production_modified":False,"deployment_authorized":False,
@@ -912,7 +921,7 @@ def main():
             # instead of another speculative source audit.
             active_audit=any((result_root(a["request"])/"started.json").exists()
                              or (result_root(a["request"])/"plan.json").exists() for a in audits[:1])
-            choice=decomposition.choose(ctx,rows,result_root) if not work and not active_audit else None
+            choice=decomposition_v2.choose(ctx,rows,result_root) if not work and not active_audit else None
             if choice is not None:
                 decomposition_result=run_decomposition(ctx,api,choice)
             elif audits:
@@ -984,6 +993,8 @@ def main():
             "plan_decomposition_attempts":int(decomposition_result is not None),
             "plan_decomposition_completed":int(decomposition_result is not None and decomposition_result["state"]=="plan_decomposed"),
             "plan_decomposition_proposals":int(decomposition_result is not None and decomposition_result["proposal_steps"]>0),
+            "plan_scope_triages":int(decomposition_result is not None and decomposition_result["proposal_origin"]=="host_scope_triage"),
+            "plan_model_decomposition_proposals":int(decomposition_result is not None and decomposition_result["proposal_origin"]=="model" and decomposition_result["proposal_steps"]>0),
             "plan_proposed_steps":decomposition_result["proposal_steps"] if decomposition_result else 0,
             "plan_capability_gaps":decomposition_result["capability_gaps"] if decomposition_result else 0,
             "source_audit_prescreened":len(screens),"source_audit_screened_out":screened_out,

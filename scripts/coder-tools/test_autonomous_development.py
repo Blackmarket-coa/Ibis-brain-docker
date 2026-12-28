@@ -1128,3 +1128,159 @@ class ClockHarnessTests(unittest.TestCase):
             with patch("development_agent.qualified_queue.sqlite3.connect",return_value=failing):
                 with self.assertRaises(sqlite3.OperationalError):queue_rows(db)
             with self.assertRaises(sqlite3.ProgrammingError):failing.execute("SELECT 1")
+
+
+class PlanReferenceTests(unittest.TestCase):
+    def test_reference_resolution_and_nonexecuting_capability(self):
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.fedora import load
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=PlanDecompositionTests().fixture(Path(tmp))
+            choice=d.choose(ctx,rows,root);self.assertEqual(choice[4].name,d.DIRECTORY)
+            self.assertEqual(choice[1],digest(item.encode()))
+            prior=(root(choice[2])/"summary.json").read_bytes()
+            ctx.model.ask.return_value={"disposition":"proposed","reason":"bounded behavior not yet verified",
+               "steps":[{"title":"Check product suggestion output","capability":"single_module","evidence_id":"S1-1",
+                         "acceptance":"verify intended output","depends_on":[]},
+                        {"title":"Portal integration","capability":"integration","evidence_id":"S1-1",
+                         "acceptance":"staging journey","depends_on":[0]}]}
+            with patch("run_autonomous_development.queue_rows",return_value=rows), \
+                 patch("run_autonomous_development.create_followup") as create, \
+                 patch("run_autonomous_development.handoff") as handoff:
+                result=run_decomposition(ctx,None,choice)
+                create.assert_not_called();handoff.assert_not_called()
+            self.assertEqual(result["state"],"plan_decomposed")
+            self.assertEqual(result["decomposition_version"],2)
+            self.assertEqual(result["proposal_steps"],2)
+            ctx.model.ask.assert_called_once()
+            self.assertEqual(ctx.model.ask.call_args.args[1],d.ROLE)
+            evidence=load(choice[4]/"snapshot.json");proposal=load(choice[4]/"proposal.json")
+            self.assertEqual(proposal["snapshot_sha256"],digest(encode(evidence).encode()))
+            self.assertEqual(proposal["steps"][0]["path"],path)
+            self.assertEqual(proposal["steps"][0]["source_quote"],evidence["source_evidence"][path]["excerpt"])
+            self.assertIsNone(proposal["steps"][1]["path"])
+            self.assertEqual(proposal["steps"][1]["evidence_ref"]["path"],path)
+            self.assertFalse(proposal["execution_authorized"]);self.assertFalse(proposal["queue_modified"])
+            self.assertEqual((root(choice[2])/"summary.json").read_bytes(),prior)
+
+    def test_reference_schema_rejects_hallucinations_and_routes_ui(self):
+        from copy import deepcopy
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.autonomous_schemas import response_format
+        self.assertEqual(response_format(d.ROLE)["type"],"json_schema")
+        schema=response_format(d.ROLE)["json_schema"]["schema"]["properties"]["steps"]["items"]
+        self.assertIn("evidence_id",schema["properties"]);self.assertNotIn("path",schema["properties"])
+        self.assertIn("path",response_format("decompose")["json_schema"]["schema"]["properties"]["steps"]["items"]["properties"])
+        evidence={"version":2,"requirement":"Reuse recommendations for onboarding",
+                  "source_evidence":{"backend/src/helpers/recommend.ts":{"blob":"a"*40,"excerpt":"export const score = x => x + 1;\n"},
+                                     "vendor-panel/src/components/ResourceQuiz.tsx":{"blob":"b"*40,"excerpt":"export const Quiz = () => useState(0);\n"}}}
+        good={"disposition":"proposed","reason":"bounded proposal","steps":[{"title":"Test output","capability":"single_module",
+              "evidence_id":"S1-1","acceptance":"verify score","depends_on":[]}]}
+        self.assertEqual(d.validate(good,evidence)[0]["path"],"backend/src/helpers/recommend.ts")
+        for change in ({"evidence_id":"S9-1"},{"evidence_id":"S2-1"},{"evidence_id":None},
+                       {"source_quote":"hallucinated"},{"path":"vendor-panel/src/components/ResourceQuiz.ts"},
+                       {"depends_on":[0]},{"depends_on":[False]}):
+            bad=deepcopy(good);bad["steps"][0].update(change)
+            with self.assertRaises(ValueError):d.validate(bad,evidence)
+        integration=deepcopy(good);integration["steps"][0].update(capability="integration",evidence_id="S2-1")
+        resolved=d.validate(integration,evidence)[0]
+        self.assertIsNone(resolved["path"]);self.assertEqual(resolved["evidence_ref"]["path"],"vendor-panel/src/components/ResourceQuiz.tsx")
+        protected={**evidence,"requirement":"Reconcile identity and billing authority"}
+        with self.assertRaisesRegex(ValueError,"protected parent"):d.validate(good,protected)
+        self.assertEqual(d.validate(d.scope_triage(protected),protected)[0]["capability"],"owner_decision")
+        self.assertFalse(d.single_module_path("storefront/src/lib/feature-flags.ts"))
+
+    def test_citation_chunks_are_exact_bounded_and_do_not_bridge_preview_gaps(self):
+        from development_agent import plan_decomposition_v2 as d
+        a="export function f() { return 42 }\n"*40
+        b="export function g() { return 99 }\n"*25
+        evidence={"version":2,"source_evidence":{"backend/src/helpers/fixture.ts":{"blob":"a"*40,
+                "excerpt":a+"\n... line 91 ...\n"+b}}}
+        refs=d.catalog(evidence)
+        self.assertEqual(refs,d.catalog(evidence));self.assertGreater(len(refs),2)
+        for ref in refs.values():
+            self.assertLessEqual(len(ref["quote"]),500)
+            self.assertTrue(ref["quote"] in a or ref["quote"] in b)
+            self.assertNotIn("... line 91 ...",ref["quote"])
+
+    def test_only_known_v1_source_evidence_rejection_gets_new_version(self):
+        from development_agent import plan_decomposition as old
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.fedora import seal
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=PlanDecompositionTests().fixture(Path(tmp))
+            first=old.choose(ctx,rows,root);directory=first[4];directory.mkdir(mode=0o700)
+            sig,req=signal_data(first[3],None,ctx.source,ctx.inventory);evidence=old.snapshot(ctx,sig,req)
+            seal(directory/"snapshot.json",evidence)
+            seal(directory/"decompose.intent.json",{"messages":[{"role":"user","content":old.prompt(evidence)}]})
+            # Observed failure class: actual inspected path had a different suffix.
+            rejected={"disposition":"proposed","reason":"bounded proposal","steps":[{"title":"Check output","capability":"single_module",
+                     "path":path+"x","source_quote":"export function productSuggestions()","acceptance":"observable","depends_on":[]}]}
+            seal(directory/"decompose.response.json",{"choices":[{"finish_reason":"stop","message":{"content":encode(rejected)}}]})
+            seal(directory/"summary.json",{"state":"plan_decomposition_deferred","reason":"ValueError: decomposition source evidence",
+                   "parent_request":first[2],"base_commit":ctx.head})
+            orig={f.name:f.read_bytes() for f in directory.iterdir()}
+            choice=d.choose(ctx,rows,root);self.assertEqual(choice[2],first[2]);self.assertEqual(choice[4].name,d.DIRECTORY)
+            self.assertEqual({f.name:f.read_bytes() for f in directory.iterdir()},orig)
+            # Once v2 is terminal, the same item is not repeated again.
+            choice[4].mkdir();seal(choice[4]/"summary.json",{})
+            self.assertNotEqual(d.choose(ctx,rows,root)[2],first[2])
+
+    def test_v1_uncertain_or_successful_attempt_never_restarted(self):
+        from development_agent import plan_decomposition as old
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.fedora import seal
+        for state,reason in (("plan_decomposition_deferred","ValueError: uncertain prior decomposition; never repeat"),
+                             ("plan_decomposed","proposed"),
+                             ("plan_decomposition_deferred","ValueError: decomposition source evidence")):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,root,path,item=PlanDecompositionTests().fixture(Path(tmp))
+                choice=old.choose(ctx,rows,root);choice[4].mkdir()
+                # Even a source-evidence rejection is not reissued when
+                # the exact old intent/complete response are missing.
+                seal(choice[4]/"summary.json",{"state":state,"reason":reason,"parent_request":choice[2],"base_commit":ctx.head})
+                self.assertNotEqual(d.choose(ctx,rows,root)[2],choice[2])
+
+    def test_protected_plan_host_triage_makes_no_model_request(self):
+        from unittest.mock import patch
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.fedora import load
+        from run_autonomous_development import run_decomposition
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,root,path,item=PlanDecompositionTests().fixture(Path(tmp))
+            choice=d.choose(ctx,rows,root)
+            sig,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+            protected="Reconcile identity and billing authority"
+            with patch("run_autonomous_development.queue_rows",return_value=rows), \
+                 patch("run_autonomous_development.signal_data",return_value=(sig,protected)):
+                result=run_decomposition(ctx,None,choice)
+            ctx.model.ask.assert_not_called()
+            self.assertEqual(result["state"],"plan_decomposed")
+            proposal=load(choice[4]/"proposal.json")
+            self.assertEqual(proposal["origin"],"host_scope_triage")
+            self.assertEqual(proposal["steps"][0]["capability"],"owner_decision")
+            self.assertEqual(result["verified_repairs"],0)
+
+
+    def test_v2_complete_response_resumes_and_uncertain_response_does_not(self):
+        from unittest.mock import patch
+        from development_agent import plan_decomposition_v2 as d
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_decomposition
+        for complete in (True,False):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,root,path,item=PlanDecompositionTests().fixture(Path(tmp))
+                choice=d.choose(ctx,rows,root);choice[4].mkdir(mode=0o700)
+                signal,req=signal_data(choice[3],None,ctx.source,ctx.inventory)
+                evidence=d.snapshot(ctx,signal,req);seal(choice[4]/"snapshot.json",evidence)
+                seal(choice[4]/(d.ROLE+".intent.json"),{"messages":[{"role":"user","content":d.prompt(evidence)}]})
+                if complete:
+                    reply={"disposition":"insufficient_evidence","reason":"need more context","steps":[]}
+                    seal(choice[4]/(d.ROLE+".response.json"),{"choices":[{"finish_reason":"stop","message":{"content":encode(reply)}}]})
+                with patch("run_autonomous_development.queue_rows",return_value=rows):
+                    result=run_decomposition(ctx,None,choice)
+                ctx.model.ask.assert_not_called()
+                self.assertEqual(result["state"],"plan_decomposed" if complete else "plan_decomposition_deferred")
+                self.assertEqual((choice[4]/"proposal.json").exists(),complete)
