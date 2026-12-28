@@ -553,3 +553,44 @@ Summary and separate cycle counters label repository-authored *partial
 JSON-observable behavior* only, not original Jest suite semantics, proposal
 completion, discovery of a defect, or repair. Failure is evidence for further
 investigation, not authorization to modify the product.
+
+### BF: original pinned Vitest test file observation
+
+Prioritize admitted/resumable work and independently observed scout mismatches.
+When those are absent, qualify a bounded read-only native test lane against
+the approved FBM main snapshot. First target **vendor-panel**, whose exact
+root package manifest and pnpm v9 lockfile identify Vitest and Vite direct
+versions. Verify exact Git blob identities; require exact version match for
+the actual local runner and Vite resolved by it within the existing pinned
+dependency image. No install, pull, package scripts, repository configuration,
+or live service. Do not replace missing dependencies with stubs. The selected
+image is immutable, but this is direct-version qualification, not proof of
+full lockfile transitive integrity.
+
+Use at most one related original test file per cycle and at most eight
+deterministically ranked source/test pairs per head and pinned implementation.
+Original bytes and a static source import closure (max 16 files, 96,000 bytes,
+24,000 per file) are bound to the pinned tree. Reject ambiguous/missing local
+imports, protected source paths, unapproved package imports, dynamic imports,
+unsupported host identifiers and unbound mocks. A pinned TypeScript AST
+cross-checks the import manifest before execution. Only the selected test and
+its exact local sources are materialized. Selected direct dependencies are
+linked from an unambiguous matching read-only node_modules. Use a fixed,
+trusted Node-only Vitest configuration with the source alias, a single
+worker, explicit selected test, finite test/runner timeouts, and the existing
+private networkless, non-root, readonly image sandbox. No repository config
+or plugins; original project setup, DOM suites, backend Jest and integration
+tests are not covered by this first lane.
+
+Record a hash-bound intent before container execution. Never repeat an
+uncertain native probe or execution. Defer if the runner is unavailable,
+unsupported, or results are incomplete. Validated JSON reports must identify
+the exact suite file, at least one terminal test and consistent exit/count
+evidence. Persist only hashed case identities and pass/fail flags, no raw
+test stdout or error text. Recheck head, host protection and pinned inputs.
+The runner observes original selected-file behavior under the trusted
+configuration; failures may be setup or test errors, not established product
+defects. No model review, no admission, no automatic retry, source changes,
+GitHub writes, deployment authorization, or repair count. The live runtime
+probe and an actual original-suite run must be verified before broadening
+the lane or using failures as repair candidates.
