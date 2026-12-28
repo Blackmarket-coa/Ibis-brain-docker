@@ -17,7 +17,7 @@ def bounded_string(maximum):
     return {"type":"string", "minLength":1, "maxLength":maximum}
 
 
-def test_plan_schema():
+def test_plan_schema(*, verification_only=False):
     exception={"type":"string","enum":["Error","TypeError","RangeError"]}
     arguments={"type":"array","items":{},"maxItems":8}
     call=closed({"module":bounded_string(160),"member":bounded_string(203),
@@ -34,7 +34,7 @@ def test_plan_schema():
                        closed({"textExcludes":bounded_string(500)}),closed({"call":call}),
                        closed({"call_sequence":call_sequence})]}
     case=closed({"id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,60}$"},
-                 "kind":{"type":"string","enum":["red","preserve"]},
+                 "kind":{"type":"string","enum":["preserve"] if verification_only else ["red","preserve"]},
                  "export":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_]{0,100}$"},
                  "args":arguments,"expected":expected,
                  # Dynamic mock modules and nested literals remain host-validated.
@@ -42,6 +42,7 @@ def test_plan_schema():
                  "globals":{"type":"object","additionalProperties":True},
                  "new_export":{"type":"boolean"}},
                 optional=("mocks","globals","new_export"))
+    if verification_only:del case["properties"]["new_export"]
     return {"anyOf":[closed({"requirement":bounded_string(1200),
                              "cases":{"type":"array","minItems":3,"maxItems":12,"items":case}}),
                      closed({"unsupported":bounded_string(1000)})]}
@@ -59,12 +60,12 @@ def decomposition_schema():
                    "steps":{"type":"array","maxItems":3,"items":step}})
 
 
-def decomposition_reference_schema():
+def decomposition_reference_schema(max_sources=4):
     schema=decomposition_schema()
     step=schema["properties"]["steps"]["items"]
     del step["properties"]["path"]
     del step["properties"]["source_quote"]
-    step["properties"]["evidence_id"]={"anyOf":[{"type":"string","pattern":"^S[1-4]-[1-9][0-9]{0,2}$"},{"type":"null"}]}
+    step["properties"]["evidence_id"]={"anyOf":[{"type":"string","pattern":f"^S[1-{max_sources}]-[1-9][0-9]{{0,2}}$"},{"type":"null"}]}
     step["required"]=[key for key in step["properties"]]
     return schema
 
@@ -72,10 +73,13 @@ def decomposition_reference_schema():
 def response_format(role):
     if role in ("decompose-v2","decompose-v3"):
         return {"type":"json_schema","json_schema":{
-            "name":"ibis_plan_decomposition_reference","schema":decomposition_reference_schema()}}
+            "name":"ibis_plan_decomposition_reference","schema":decomposition_reference_schema(6 if role=="decompose-v3" else 4)}}
     if role=="decompose":
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition","schema":decomposition_schema()}}
+    if role in ("verify-plan","verify-plan-retry"):
+        return {"type":"json_schema","json_schema":{
+            "name":"ibis_behavior_verification","schema":test_plan_schema(verification_only=True)}}
     if role in ("test-plan","test-plan-retry"):
         return {"type":"json_schema","json_schema":{
             "name":"ibis_test_plan","schema":test_plan_schema()}}

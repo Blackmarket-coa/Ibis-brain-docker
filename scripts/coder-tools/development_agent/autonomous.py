@@ -143,14 +143,15 @@ def fetch_fixtures(rows):
     return True
 
 
-def validate_tests(spec):
+def validate_tests(spec, *, verification_only=False):
     require(type(spec) is dict and set(spec) == {"requirement", "cases"}
             and type(spec["requirement"]) is str and 1 <= len(spec["requirement"]) <= 1200,
             "test plan schema")
     cases = spec["cases"]
     require(type(cases) is list, "test plan size: cases must be an array of 3 to 12 cases")
     require(3 <= len(cases) <= 12,
-            f"test plan size: actual {len(cases)} cases; require 3 to 12, including 1 red and 2 preservation checks")
+            f"test plan size: actual {len(cases)} cases; require 3 to 12" +
+            (", all preserve" if verification_only else ", including 1 red and 2 preservation checks"))
     size=len(encode(spec))
     require(size <= 16000,
             f"test plan size: actual {size} serialized characters; maximum 16000. Use fewer meaningful cases and minimal fixtures")
@@ -159,6 +160,7 @@ def validate_tests(spec):
         required={"id","kind","export","args","expected"}
         require(type(row) is dict and required<=set(row) and set(row)<=required|{"mocks","globals","new_export"},
                 "test case schema")
+        require(not verification_only or "new_export" not in row,"verification existing exports only")
         require(type(row.get("new_export",False)) is bool and
                 (not row.get("new_export") or row["kind"]=="red"),"new export only for red feature case")
         case_id = row["id"]
@@ -239,7 +241,10 @@ def validate_tests(spec):
                     "A nested object inside return is literal data, not callable methods. Defer if the actual source needs unsupported runtime objects")
         red += row["kind"] == "red"
         preserve += row["kind"] == "preserve"
-    require(red >= 1 and preserve >= 2, "red plus two preservation controls required")
+    if verification_only:
+        require(red==0 and preserve==len(cases), "verification requires only existing-behavior preservation checks")
+    else:
+        require(red >= 1 and preserve >= 2, "red plus two preservation controls required")
     return spec
 
 
@@ -305,6 +310,9 @@ def test_receipt(result, raw, spec_bytes, spec):
 
 
 def red_green_baseline(result, spec):
+    require(sum(t["kind"]=="red" for t in spec["cases"])>=1
+            and sum(t["kind"]=="preserve" for t in spec["cases"])>=2,
+            "red plus two preservation controls required")
     require(all(t["export"] not in result["surface"] for t in spec["cases"] if t.get("new_export")),
             "new feature must be absent from baseline")
     require(all(result["checks"][t["id"]] == (t["kind"] == "preserve") for t in spec["cases"]),
