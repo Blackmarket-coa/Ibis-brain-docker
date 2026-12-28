@@ -267,3 +267,41 @@ test results. Two real U3 test files were discoverable at the pinned FBM
 commit; running the tests and proving end-to-end behavior is a separate
 capability. The user-facing objective remains verified autonomous repairs,
 not artificially forcing a proposal.
+
+## Behavior verification v1 — check existing functionality without manufacturing a repair
+
+Live V3 U3 produced two independent single-module **Verify** proposals plus a
+dependent integration proposal. Do not turn a verification question into a
+failing red test merely to admit work. Independent nonprotected V3 steps with
+an explicit Verify title now use `behavior-verification-v1/<proposal_id>/`.
+The title is only a routing hint, never authority; the same exact source,
+parent, proposal, owner and current-head checks still apply. A prior settled
+repair qualification deferral may be revisited for this different question
+only after matching the exact prior binding, final intent/response and
+deferral or rejected baseline receipts. Qualified, uncertain or inconsistent
+prior attempts are not retried through verification.
+
+The new structured verify-plan role requests 3–12 distinct existing-export
+preservation checks; no red or new-export case is allowed. The unchanged
+networkless single-module harness runs the literal fixtures. A separate
+verify-review role with the same model checks actual contract/fixture
+grounding. An observed mismatch is retained without changing expectations
+or retrying to force a passing result. Schema or unsupported fixture failures
+can have the existing one bounded correction; unsupported behavior defers.
+A passed check may cover only a subset under fixtures. In particular the
+harness does not execute actual external dependencies, a browser, database,
+or a request/response workflow. Do not claim to verify a real digest or
+schema-validation dependency using a mock that supplies the answer.
+
+Per-proposal events: `proposal_behavior_checks_passed`,
+`proposal_behavior_mismatch`, or `proposal_behavior_verification_deferred`.
+Review the frozen `plan.json`, test receipt and review to determine what was
+actually checked. `behavior_checks`, `behavior_checks_passed`, and
+`behavior_fixture_cases` count reviewed observations, not complete proposals.
+`behavior_plan_sha256` is distinct from `qualified_plan_sha256` (always null
+for verification); `proposal_completed` and execution authorization are
+false. No integration prerequisite is settled, no queue admission, author,
+patch, GitHub write, deployment or repair count. Existing repair qualification
+still requires at least one actual red and two passing preservation controls.
+V3 structured navigation references now permit the six actual source slots;
+V2 retains four. Historical evidence and intents are unchanged.

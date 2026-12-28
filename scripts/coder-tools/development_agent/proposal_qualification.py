@@ -7,12 +7,14 @@ authority/evidence. A dependent step cannot run under this qualification route.
 import re
 
 from . import plan_decomposition as v1, plan_decomposition_v2 as v2, plan_decomposition_v3 as v3
-from .autonomous import MAX_SOURCE, SENSITIVE, object_response
+from .autonomous import MAX_SOURCE, SENSITIVE, object_response, validate_tests, test_receipt, red_green_baseline
 from .fedora import load, read
+from .draft_publisher import blob_sha
 from .prepared import require
 from .scheduler import digest, encode
 
 DIRECTORY = "qualification-v1"
+VERIFY_DIRECTORY = "behavior-verification-v1"
 VERSION = 1
 
 
@@ -82,6 +84,84 @@ def binding_for(snapshot, proposal, step, inventory):
                          "evidence_ref":citation}, "execution_authorized":False}
 
 
+def settled_deferral(old,binding,prior):
+    """Confirm the terminal response, not a summary label alone."""
+    roles=("test-plan","test-plan-retry")
+    replies=[]
+    for role in roles:
+        intent=old/(role+".intent.json");response=old/(role+".response.json")
+        if not intent.exists() and not response.exists():continue
+        require(intent.is_file() and response.is_file(),"uncertain prior qualification")
+        messages=load(intent)["messages"]
+        require(type(messages) is list and messages[-1]["role"]=="user"
+                and type(messages[-1]["content"]) is str,"prior qualification intent")
+        replies.append((role,object_response(read(response))))
+    require(replies and replies[0][0]==roles[0],"prior qualification response missing")
+    role,reply=replies[-1]
+    reason=prior["reason"]
+    if reason.startswith("TestPlanDeferred: test engineer deferred:"):
+        unsupported=reply.get("unsupported")
+        require(set(reply)=={"unsupported"} and type(unsupported) is str and 0<len(unsupported)<=1000
+                and reason=="TestPlanDeferred: "+("test engineer deferred: "+unsupported)[:400],
+                "prior qualification deferral response")
+    else:
+        # A definitive baseline rejection is a different question from
+        # checking existing behavior. Revalidate the final attempted test.
+        require(role==roles[1],"prior baseline retry missing")
+        d=old/"plan-test-2"
+        require(load(d/"rejected.json")["reason"]==reason,"prior baseline rejection")
+        raw=read(old/"baseline.ts");tests=read(d/"tests.json")
+        require(blob_sha(raw)==binding["blob"],"prior baseline source")
+        spec=validate_tests(reply)
+        require(tests==encode({**spec,"path":binding["path"]}).encode(),"prior baseline tests")
+        receipt=test_receipt(load(d/"baseline-result.json"),raw,tests,spec)
+        try:red_green_baseline(receipt,spec)
+        except ValueError as exc:require("ValueError: "+str(exc)==reason,"prior baseline rejection reason")
+        else:raise ValueError("prior baseline did qualify")
+
+
+
+def route_binding(snapshot, proposal, step, inventory, parent):
+    """Select a separate inert verification question, never convert green to red.
+
+    A new verification route may follow a definitively deferred repair
+    qualification, but not a qualified, uncertain or corrupt prior attempt.
+    An unfinished previous repair attempt keeps its original binding so the
+    existing recovery guard can close it without repeating inference.
+    """
+    binding=binding_for(snapshot,proposal,step,inventory)
+    planner_dir=parent/(v3.DIRECTORY if snapshot["version"]==3 else v2.DIRECTORY)
+    old=planner_dir/DIRECTORY/binding["proposal_id"]
+    if snapshot["version"]!=3 or not re.match(r"^Verify\b",step["title"],re.I):
+        return binding,old
+    prior_pin=None
+    if (old/"summary.json").exists():
+        prior=load(old/"summary.json")
+        require(prior.get("state")=="proposal_qualification_deferred"
+                and prior.get("qualification_version")==VERSION
+                and prior.get("parent_request")==binding["parent_request"]
+                and prior.get("base_commit")==binding["base_commit"]
+                and prior.get("proposal_id")==binding["proposal_id"]
+                and prior.get("path")==binding["path"]
+                and prior.get("verified_repairs")==0
+                and prior.get("qualified_plan_sha256") is None
+                and all(prior.get(k) is False for k in ("execution_authorized","queue_modified",
+                    "github_writes","production_modified","deployment_authorized"))
+                and type(prior.get("reason")) is str
+                and (prior["reason"].startswith("TestPlanDeferred: test engineer deferred:")
+                     or prior["reason"]=="ValueError: baseline must reproduce every red and pass every preservation check")
+                and not (old/"plan.json").exists()
+                and load(old/"binding.json")==binding,
+                "prior qualification not a settled evidence deferral")
+        settled_deferral(old,binding,prior)
+        prior_pin=digest(read(old/"summary.json"))
+    elif old.exists() and any(old.iterdir()):
+        return binding,old
+    return {**binding,"verification_only":True,"prior_qualification_sha256":prior_pin}, \
+        planner_dir/VERIFY_DIRECTORY/binding["proposal_id"]
+
+
+
 def choose(ctx, rows, result_root):
     """At most one independent eligible proposal. Invalid receipts aren't work."""
     for request,row in sorted(rows.items()):
@@ -91,9 +171,8 @@ def choose(ctx, rows, result_root):
             try:snapshot,proposal=bound_proposal(row,parent,ctx.head,ctx.inventory,planner=planner)
             except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError):continue
             for step in proposal["steps"]:
-                try:binding=binding_for(snapshot,proposal,step,ctx.inventory)
-                except (RuntimeError,ValueError,KeyError,TypeError,OSError):continue
-                directory=parent/planner.DIRECTORY/DIRECTORY/binding["proposal_id"]
+                try:binding,directory=route_binding(snapshot,proposal,step,ctx.inventory,parent)
+                except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError):continue
                 if not (directory/"summary.json").exists():
                     return row,parent,binding,directory
     return None

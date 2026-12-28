@@ -1682,3 +1682,185 @@ class ContextualPlanNavigationTests(unittest.TestCase):
             self.assertIn("uncertain prior decomposition",result["reason"])
             ctx.model.ask.assert_not_called()
             self.assertIsNone(v3.choose(ctx,rows,parent))
+
+
+class BehaviorVerificationTests(unittest.TestCase):
+    def fixture(self,root):
+        from development_agent import plan_decomposition_v3 as v3,plan_decomposition_v2 as v2
+        from development_agent import plan_navigation as n
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_decomposition
+        from unittest.mock import patch
+        nav=ContextualPlanNavigationTests()
+        ctx,rows,parent,(a,b,c,leaf,caller,state,test)=nav.fixture(root)
+        raw=b'export function decide(answer: boolean) { return {preview: answer === true} }\n'
+        sha=blob_sha(raw);ctx.inventory[a].update(sha=sha,size=len(raw))
+        old_source=ctx.source.blob.side_effect
+        ctx.source.blob.side_effect=lambda key:raw if key==sha else old_source(key)
+        nav.old_v2(ctx,rows,parent,[leaf])
+        choice=v3.choose(ctx,rows,parent);directory=choice[4]
+        def ask(folder,role,task):
+            self.assertEqual(role,v3.ROLE)
+            ev=load(folder/"snapshot.json")
+            refs=v2.catalog(ev,version=3,max_sources=n.MAX_SOURCES)
+            ref=next(k for k,v in refs.items() if v["path"]==a)
+            reply={"disposition":"proposed","reason":"test current behavior","steps":[
+                {"title":"Verify preview output","capability":"single_module","evidence_id":ref,
+                 "acceptance":"Preview is true only for a true answer","depends_on":[]},
+                {"title":"Verify journey","capability":"integration","evidence_id":None,
+                 "acceptance":"Observe entire journey","depends_on":[0]}]}
+            seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+            seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        ctx.model.ask.side_effect=ask
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            self.assertEqual(run_decomposition(ctx,None,choice)["state"],"plan_decomposed")
+        ctx.model.ask.reset_mock()
+        ctx.harness=(Path(__file__).parent/"autonomous_test_clock.mjs").read_bytes()
+        return ctx,rows,parent,raw
+
+    @staticmethod
+    def spec(mismatch=False):
+        return {"requirement":"Preview is true only for a true answer","cases":[
+            {"id":"true","kind":"preserve","export":"decide","args":[True],"expected":{"at":["preview"],"equals":True}},
+            {"id":"false","kind":"preserve","export":"decide","args":[False],"expected":{"at":["preview"],"equals":False}},
+            {"id":"missing","kind":"preserve","export":"decide","args":[None],"expected":{"at":["preview"],"equals":mismatch}}]}
+
+    def test_verification_contract_separate_from_red_gate(self):
+        self.assertEqual(validate_tests(self.spec(),verification_only=True),self.spec())
+        with self.assertRaisesRegex(ValueError,"red plus two"):validate_tests(self.spec())
+        spec=self.spec();spec["cases"][0]["kind"]="red"
+        with self.assertRaisesRegex(ValueError,"only existing-behavior"):validate_tests(spec,verification_only=True)
+        self.assertEqual(validate_tests(spec),spec)
+        with self.assertRaisesRegex(ValueError,"red plus two"):
+            red_green_baseline({"checks":{"true":True,"false":True,"missing":True}},self.spec())
+        spec=self.spec();spec["cases"][0]["new_export"]=False
+        with self.assertRaisesRegex(ValueError,"existing exports only"):validate_tests(spec,verification_only=True)
+
+    def run_checks(self,root,*,mismatch=False,reject=False,cancel=False,uncertain=False):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_proposal_qualification,admit_audit,handoff
+        from unittest.mock import patch,Mock
+        import subprocess
+        ctx,rows,parent,raw=self.fixture(root)
+        choice=q.choose(ctx,rows,parent)
+        self.assertTrue(choice[2]["verification_only"])
+        self.assertEqual(choice[3].parent.name,q.VERIFY_DIRECTORY)
+        row,pr,binding,directory=choice
+        original={p:p.read_bytes() for p in pr.rglob("*.json")}
+        roles=[]
+        def ask(folder,role,task):
+            roles.append(role)
+            if role=="verify-plan":
+                self.assertIn("Every case MUST use kind preserve",task)
+                reply=self.spec(mismatch)
+            elif role=="verify-review":
+                self.assertIn("without requiring a red",task)
+                self.assertIn("Reject fixtures that substitute",task)
+                reply={"approve":not reject,"reason":"fixture reviewer"}
+            else:raise AssertionError("unexpected retry "+role)
+            seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+            seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        ctx.model.ask.side_effect=ask
+        def test(folder,source,tests,plan):
+            self.assertEqual(source,raw)
+            code="import {runCompiled} from './autonomous_test_clock.mjs'; console.log(JSON.stringify(runCompiled('exports.decide=(answer)=>({preview:answer===true})',[],JSON.parse(process.argv[1]))));"
+            out=subprocess.check_output(["node","--input-type=module","-e",code,encode(plan)],
+                                         cwd=Path(__file__).parent,timeout=20)
+            return test_receipt({**json.loads(out),"hashes":{"A":digest(raw),"B":digest(tests)}},raw,tests,plan)
+        ctx.test=Mock(side_effect=test)
+        if cancel:rows[row["request"]]["status"]="cancelled"
+        if uncertain:
+            directory.parent.mkdir(mode=0o700);directory.mkdir(mode=0o700)
+            seal(directory/"verify-plan.intent.json",{"fixture":"possibly issued"})
+        with patch("run_autonomous_development.queue_rows",return_value=rows),\
+             patch("run_autonomous_development.create_followup") as create,\
+             patch("run_autonomous_development.admission") as admission,\
+             patch("run_autonomous_development.handoff") as hand:
+            result=run_proposal_qualification(ctx,None,choice)
+            for f in (create,admission,hand):f.assert_not_called()
+        for p,byte in original.items():self.assertEqual(p.read_bytes(),byte)
+        self.assertIsNone(q.choose(ctx,rows,parent)) # dependent integration remains unsupported
+        self.assertIsNone(result["qualified_plan_sha256"])
+        self.assertFalse(result["proposal_completed"])
+        self.assertEqual(result["verified_repairs"],0)
+        for k in ("execution_authorized","github_writes","queue_modified","production_modified","deployment_authorized"):self.assertFalse(result[k])
+        if cancel or uncertain:
+            self.assertEqual(result["state"],"proposal_behavior_verification_deferred")
+            ctx.model.ask.assert_not_called();ctx.test.assert_not_called()
+        elif reject:
+            self.assertEqual(result["state"],"proposal_behavior_verification_deferred")
+            self.assertIn("test plan review rejected",result["reason"])
+        else:
+            self.assertEqual(result["state"],"proposal_behavior_mismatch" if mismatch else "proposal_behavior_checks_passed")
+            self.assertEqual(result["behavior_checks"],3)
+            self.assertEqual(result["behavior_checks_passed"],2 if mismatch else 3)
+            self.assertEqual(result["behavior_fixture_cases"],0)
+            self.assertEqual(result["behavior_plan_sha256"],digest((directory/"plan.json").read_bytes()))
+            plan=load(directory/"plan.json")
+            self.assertEqual(plan["qualification"],binding)
+            for fn in (admit_audit,handoff):
+                with self.assertRaisesRegex(ValueError,"qualification cannot"):fn(ctx,{"request":row["request"]},directory,plan)
+        if not (cancel or uncertain):
+            self.assertEqual(roles,["verify-plan","verify-review"])
+            ctx.test.assert_called_once()
+
+    def test_all_green_is_evidence_not_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:self.run_checks(Path(tmp))
+
+    def test_mismatch_not_retried_to_force_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:self.run_checks(Path(tmp),mismatch=True)
+
+    def test_rejected_review_not_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:self.run_checks(Path(tmp),reject=True)
+
+    def test_cancelled_or_uncertain_no_inference(self):
+        for kwargs in ({"cancel":True},{"uncertain":True}):
+            with tempfile.TemporaryDirectory() as tmp:self.run_checks(Path(tmp),**kwargs)
+
+    def test_prior_qualification_deferral_binding_and_uncertainty(self):
+        from development_agent import proposal_qualification as q,plan_decomposition_v3 as v3
+        from development_agent.fedora import seal,load
+        for outcome in ("deferred","uncertain","qualified","tampered","missing-response"):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,_=self.fixture(Path(tmp))
+                row,pr,bind,_=q.choose(ctx,rows,parent)
+                ev,proposal=q.bound_proposal(row,pr,ctx.head,ctx.inventory,planner=v3)
+                old=q.binding_for(ev,proposal,proposal["steps"][0],ctx.inventory)
+                d=pr/v3.DIRECTORY/q.DIRECTORY/old["proposal_id"]
+                d.mkdir(parents=True,mode=0o700)
+                seal(d/"binding.json",old)
+                if outcome=="uncertain":
+                    self.assertEqual(q.choose(ctx,rows,parent)[3],d)
+                    continue
+                data={"qualification_version":1,"state":"proposal_qualified" if outcome=="qualified" else "proposal_qualification_deferred",
+                      "reason":"TestPlanDeferred: test engineer deferred: already behaves as requested",
+                      "base_commit":ctx.head,"parent_request":row["request"],"proposal_id":old["proposal_id"],
+                      "path":old["path"],"qualified_plan_sha256":None,"verified_repairs":0,
+                      "execution_authorized":False,"queue_modified":False,"github_writes":False,
+                      "production_modified":False,"deployment_authorized":False}
+                if outcome=="tampered":data["parent_request"]="different"
+                seal(d/"test-plan.intent.json",{"messages":[{"role":"user","content":"prior test plan"}]})
+                if outcome!="missing-response":seal(d/"test-plan.response.json",ProposalQualificationTests.response({"unsupported":"already behaves as requested"}))
+                seal(d/"summary.json",data)
+                choice=q.choose(ctx,rows,parent)
+                if outcome=="deferred":
+                    self.assertTrue(choice[2]["verification_only"])
+                    self.assertEqual(choice[2]["prior_qualification_sha256"],digest((d/"summary.json").read_bytes()))
+                else:self.assertIsNone(choice)
+
+
+    def test_verification_and_v3_transport_constraints(self):
+        import re
+        from development_agent.autonomous_schemas import response_format
+        schema=response_format("verify-plan")
+        self.assertEqual(schema,response_format("verify-plan-retry"))
+        item=schema["json_schema"]["schema"]["anyOf"][0]["properties"]["cases"]["items"]
+        self.assertEqual(item["properties"]["kind"]["enum"],["preserve"])
+        self.assertNotIn("new_export",item["properties"])
+        for version,limit in ((2,4),(3,6)):
+            ref=response_format("decompose-v"+str(version))["json_schema"]["schema"]["properties"]["steps"]["items"]["properties"]["evidence_id"]["anyOf"][0]
+            self.assertIsNotNone(re.fullmatch(ref["pattern"],f"S{limit}-1"))
+            self.assertIsNone(re.fullmatch(ref["pattern"],f"S{limit+1}-1"))
