@@ -1685,7 +1685,7 @@ class ContextualPlanNavigationTests(unittest.TestCase):
 
 
 class BehaviorVerificationTests(unittest.TestCase):
-    def fixture(self,root):
+    def fixture(self,root,*,root_raw=None,extra=None):
         from development_agent import plan_decomposition_v3 as v3,plan_decomposition_v2 as v2
         from development_agent import plan_navigation as n
         from development_agent.fedora import seal,load
@@ -1693,10 +1693,14 @@ class BehaviorVerificationTests(unittest.TestCase):
         from unittest.mock import patch
         nav=ContextualPlanNavigationTests()
         ctx,rows,parent,(a,b,c,leaf,caller,state,test)=nav.fixture(root)
-        raw=b'export function decide(answer: boolean) { return {preview: answer === true} }\n'
+        raw=root_raw or b'export function decide(answer: boolean) { return {preview: answer === true} }\n'
         sha=blob_sha(raw);ctx.inventory[a].update(sha=sha,size=len(raw))
         old_source=ctx.source.blob.side_effect
-        ctx.source.blob.side_effect=lambda key:raw if key==sha else old_source(key)
+        files={sha:raw}
+        for path,data in (extra or {}).items():
+            key=blob_sha(data);files[key]=data
+            ctx.inventory[path]={"path":path,"type":"blob","mode":"100644","size":len(data),"sha":key}
+        ctx.source.blob.side_effect=lambda key:files[key] if key in files else old_source(key)
         nav.old_v2(ctx,rows,parent,[leaf])
         choice=v3.choose(ctx,rows,parent);directory=choice[4]
         def ask(folder,role,task):
@@ -1864,3 +1868,134 @@ class BehaviorVerificationTests(unittest.TestCase):
             ref=response_format("decompose-v"+str(version))["json_schema"]["schema"]["properties"]["steps"]["items"]["properties"]["evidence_id"]["anyOf"][0]
             self.assertIsNotNone(re.fullmatch(ref["pattern"],f"S{limit}-1"))
             self.assertIsNone(re.fullmatch(ref["pattern"],f"S{limit+1}-1"))
+
+
+class RuntimeGraphTests(unittest.TestCase):
+    def fixture(self):
+        base="backend/src/modules/example/"
+        files={base+"entry.ts":b'import { x } from "./middle"\nimport type { Schema } from "external"\nexport const f=()=>x\n',
+               base+"middle.ts":b'export { x } from "./leaf"\n',
+               base+"leaf.ts":b'export const x=1\n'}
+        inventory={p:{"path":p,"type":"blob","mode":"100644","size":len(raw),"sha":blob_sha(raw)} for p,raw in files.items()}
+        return base,files,inventory
+
+    def test_pinned_transitive_graph_and_tamper(self):
+        from development_agent.runtime_graph import collect,validate_graph
+        base,files,inv=self.fixture();entry=base+"entry.ts"
+        g=collect("a"*40,entry,inv,lambda row:files[row["path"]])
+        self.assertEqual(set(g["modules"]),set(files))
+        self.assertEqual(g["modules"][entry]["imports"],{"./middle":base+"middle.ts"})
+        self.assertEqual(validate_graph(g,"a"*40,entry,inv),g)
+        g["modules"][base+"leaf.ts"]["source"]="export const x=2\n"
+        with self.assertRaisesRegex(ValueError,"blob identity"):validate_graph(g,"a"*40,entry,inv)
+
+    def test_unsupported_dependency_ambiguity_cycles_and_protected(self):
+        from development_agent.runtime_graph import collect
+        base,files,inv=self.fixture();entry=base+"entry.ts"
+        for raw,error in ((b'import { z } from "zod"\n',"unsupported runtime dependency"),
+                          (b'import { x } from "./payment"\n',"missing or ambiguous"),
+                          (b'import { x } from "../../../storefront/src/other"\n',"outside project"),
+                          (b'import { x } from "./entry"\n',"depth or cycle")):
+            files[entry]=raw;inv[entry].update(size=len(raw),sha=blob_sha(raw))
+            with self.assertRaisesRegex(ValueError,error):collect("a"*40,entry,inv,lambda row:files[row["path"]])
+        raw=b'import { x } from "./payment"\n';files[entry]=raw;inv[entry].update(size=len(raw),sha=blob_sha(raw))
+        inv[base+"payment.ts"]={**inv[base+"leaf.ts"],"path":base+"payment.ts"}
+        with self.assertRaisesRegex(ValueError,"outside bounded scope"):collect("a"*40,entry,inv,lambda row:files[row["path"]])
+        raw=b'import { x } from "./middle"\n';files[entry]=raw;inv[entry].update(size=len(raw),sha=blob_sha(raw))
+        inv[base+"middle/index.ts"]={**inv[base+"middle.ts"],"path":base+"middle/index.ts"}
+        with self.assertRaisesRegex(ValueError,"ambiguous"):collect("a"*40,entry,inv,lambda row:files[row["path"]])
+
+    def test_graph_runtime_executes_real_transitive_fixture_and_native_digest(self):
+        import subprocess
+        subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_graph_runtime.mjs"))],check=True,timeout=20)
+
+    def graph_choice(self,root,*,external=False,deferral="Runtime imports unavailable",tamper=False):
+        from unittest.mock import patch
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        raw=(b'import { z } from "zod"\n' if external else b'import { x } from "./helper"\n')+b'export function decide(answer: boolean) { return {preview: answer === true && x} }\n'
+        dep="backend/src/modules/portal-build/helper.ts"
+        ctx,rows,parent,_=BehaviorVerificationTests().fixture(root,root_raw=raw,extra={dep:b'export const x=true\n'})
+        choice=q.choose(ctx,rows,parent)
+        self.assertTrue(choice[2]["verification_only"])
+        def ask(directory,role,task):
+            self.assertEqual(role,"verify-plan")
+            reply={"unsupported":deferral}
+            seal(directory/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+            if not tamper:seal(directory/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        ctx.model.ask.side_effect=ask
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            old=run_proposal_qualification(ctx,None,choice)
+        self.assertEqual(old["state"],"proposal_behavior_verification_deferred")
+        ctx.model.ask.reset_mock()
+        return ctx,rows,parent,choice,q.choose(ctx,rows,parent)
+
+    def test_no_replay_for_non_dependency_or_unsealed_deferral(self):
+        for kw in ({"deferral":"No justified existing behavior"},{"tamper":True}):
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,old,choice=self.graph_choice(Path(tmp),**kw)
+                self.assertIsNone(choice)
+
+    def execute_graph(self,root,*,external=False,mismatch=False,reject=False,uncertain=False):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import Mock,patch
+        import subprocess
+        ctx,rows,parent,old,choice=self.graph_choice(root,external=external)
+        self.assertTrue(choice[2]["runtime_graph"])
+        self.assertEqual(choice[3].parent.name,q.GRAPH_DIRECTORY)
+        original={p:p.read_bytes() for p in old[3].rglob("*") if p.is_file()}
+        if uncertain:
+            choice[3].parent.mkdir(mode=0o700);choice[3].mkdir(mode=0o700);seal(choice[3]/"verify-plan.intent.json",{"possible":True})
+        roles=[]
+        def ask(directory,role,task):
+            roles.append(role)
+            reply=BehaviorVerificationTests.spec(mismatch) if role=="verify-plan" else {"approve":not reject,"reason":"fixture reviewer"}
+            seal(directory/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+            seal(directory/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        ctx.model.ask.side_effect=ask
+        def execute(folder,harness,snap):
+            g=json.loads(snap["A"]);entry=g["entry"];dep="backend/src/modules/portal-build/helper.ts"
+            self.assertEqual(set(g["modules"]),{entry,dep})
+            modules={entry:{"code":'const {x}=require("./helper");exports.decide=a=>({preview:a===true&&x});',"imports":{"./helper":dep}},
+                     dep:{"code":"exports.x=true;","imports":{}}}
+            code="import {runGraph} from './autonomous_test_graph.mjs'; const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+            args=encode({"modules":modules,"entry":entry,"spec":json.loads(snap["B"])})
+            out=subprocess.check_output(["node","--input-type=module","-e",code,args],cwd=Path(__file__).parent,timeout=20)
+            return {**json.loads(out),"hashes":{k:digest(v) for k,v in snap.items()}}
+        ctx.graph_test=Mock(side_effect=execute)
+        with patch("run_autonomous_development.queue_rows",return_value=rows),patch("run_autonomous_development.admission") as adm,patch("run_autonomous_development.handoff") as hand:
+            result=run_proposal_qualification(ctx,None,choice)
+            adm.assert_not_called();hand.assert_not_called()
+        for p,data in original.items():self.assertEqual(p.read_bytes(),data)
+        self.assertEqual(result["verified_repairs"],0)
+        self.assertFalse(result["proposal_completed"]);self.assertFalse(result["execution_authorized"])
+        self.assertIsNone(q.choose(ctx,rows,parent))
+        if external or uncertain:
+            ctx.model.ask.assert_not_called();ctx.graph_test.assert_not_called()
+            self.assertEqual(result["state"],"proposal_behavior_verification_deferred")
+            if external:self.assertIn("unsupported runtime dependency: zod",result["reason"])
+        else:
+            self.assertEqual(ctx.graph_test.call_count,2)
+            self.assertEqual(roles,["verify-plan","verify-review"])
+            if reject:self.assertEqual(result["state"],"proposal_behavior_verification_deferred")
+            else:
+                self.assertEqual(result["state"],"proposal_behavior_mismatch" if mismatch else "proposal_behavior_checks_passed")
+                self.assertEqual(result["behavior_checks_passed"],2 if mismatch else 3)
+                self.assertEqual(result["runtime_graph_modules"],2)
+
+    def test_live_lane_fixture_success_mismatch_review_and_no_external_or_uncertain(self):
+        for kw in ({},{"mismatch":True},{"reject":True},{"external":True},{"uncertain":True}):
+            with tempfile.TemporaryDirectory() as tmp:self.execute_graph(Path(tmp),**kw)
+
+    def test_graph_spec_rejects_mocks_and_red(self):
+        from development_agent.runtime_graph import validate_spec
+        spec=BehaviorVerificationTests.spec();validate_spec(spec)
+        spec["cases"][0]["globals"]={"clock":{"now_ms":0}}
+        with self.assertRaisesRegex(ValueError,"cannot use mocks or globals"):validate_spec(spec)
+        spec=BehaviorVerificationTests.spec();spec["cases"][0]["kind"]="red"
+        with self.assertRaises(ValueError):validate_spec(spec)
