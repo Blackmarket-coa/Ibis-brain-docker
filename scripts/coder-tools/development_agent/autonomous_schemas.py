@@ -70,7 +70,7 @@ def decomposition_reference_schema():
 
 
 def response_format(role):
-    if role=="decompose-v2":
+    if role in ("decompose-v2","decompose-v3"):
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition_reference","schema":decomposition_reference_schema()}}
     if role=="decompose":

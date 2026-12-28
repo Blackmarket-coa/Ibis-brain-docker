@@ -225,3 +225,45 @@ for a future separately authorized admission; it contributes **zero verified
 repairs**. A candidate with dependencies requires a future dependency
 settlement protocol; no dependency is considered satisfied merely because
 another proposal has passing baseline controls.
+
+## Plan decomposition v3 — contextual navigation
+
+V2 live planning for the resource/character and portal starter-build items
+retrieved components rather than the full behavior. In particular, generic
+action-menu names outranked existing portal-build decision and persistence code.
+V3 prioritizes exact normalized path terms with bounded rarity weights, reads
+relevant source-reference rows of the pinned linked plans, resolves historical
+same-repo source links to the **current** pinned tree, and selects a diversified
+set of implementation/UI/API seeds. A maximum of six source excerpts includes
+at most one retained same-directory UI caller from up to two screened candidates, and one hop of literal
+static imports. For a same-project `@/` import only, an exact pinned tsconfig
+may establish the conventional `@/* -> ./src/*` relationship; otherwise it is
+unresolved. No dependency execution, general alias resolution or exhaustive
+call graph is implied. Two same-stem existing test excerpts (including
+PascalCase/kebab-case filenames) are non-executed context; where available,
+prefer a caller/UI test and a core test.
+
+V3 distinguishes a component's existence from an end-to-end requirement.
+Existing source and tests do not prove implemented or deployed behavior. API
+routes, persistent models and module services are read-only evidence, not
+single-module JSON fixture candidates in V3. Protected parents still receive
+host-owned triage without inference. V1 and V2 historical prompts and receipts
+remain valid; recover in-flight responses using the original version.
+
+Fresh planning uses `decomposition-v3/`. A completed model-origin V2
+`insufficient_evidence` or `possible_existing_behavior` with zero steps can
+receive a single V3 pass, only when its exact prior snapshot, intent, response,
+proposal and owner state are revalidated and the new pinned navigation adds a
+source path. No new inference if source evidence is unchanged. Prior receipts
+are never overwritten; uncertain or nonempty prior proposals are not retried.
+An independently eligible V3 proposal uses the same read-only qualification
+gate under its own decomposition directory. No admission, patch, publication,
+production changes or repair count.
+
+Inspect V3 summary events for `navigation_source_paths`,
+`navigation_test_paths`, `navigation_edges` and
+`navigation_new_source_paths`. These are navigation/coverage evidence, not
+test results. Two real U3 test files were discoverable at the pinned FBM
+commit; running the tests and proving end-to-end behavior is a separate
+capability. The user-facing objective remains verified autonomous repairs,
+not artificially forcing a proposal.

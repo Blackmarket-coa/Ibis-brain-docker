@@ -22,6 +22,7 @@ from development_agent.autonomous import (MAX_SOURCE, ranked_paths, object_respo
 from development_agent.autonomous_schemas import response_format
 from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
+from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
@@ -814,15 +815,22 @@ def prescreen_audits(ctx,audits,result_root):
 def run_decomposition(ctx, api, choice):
     """One read-only planning pass; not an admission or a repair retry."""
     _, _, request, row, directory = choice
-    require(directory.name in ("decomposition-v1",decomposition_v2.DIRECTORY),"decomposition directory version")
-    planner=decomposition_v2 if directory.name==decomposition_v2.DIRECTORY else decomposition
-    role=decomposition_v2.ROLE if planner is decomposition_v2 else "decompose"
+    planners={"decomposition-v1":decomposition,decomposition_v2.DIRECTORY:decomposition_v2,
+              decomposition_v3.DIRECTORY:decomposition_v3}
+    require(directory.name in planners,"decomposition directory version")
+    planner=planners[directory.name]
+    role=getattr(planner,"ROLE","decompose")
     ctx.guard.check();private_dir(directory)
-    started=time.monotonic();origin=None
+    started=time.monotonic();origin=None;evidence=None
     try:
         current_row(ctx.owner,request,"paused",False)
         signal,requirement=signal_data(row,api,ctx.source,ctx.inventory)
         require(signal["kind"]=="plan","decomposition plan identity")
+        old=None
+        if planner is decomposition_v3 and (directory.parent/decomposition_v2.DIRECTORY/"summary.json").exists():
+            old=decomposition_v3.prior_deferral(directory.parent,request,ctx.head,signal["evidence"]["path"],
+                                              signal["evidence"]["item_sha256"])
+            require(old is not None,"prior V2 deferral changed")
         evidence_path=directory/"snapshot.json"
         if evidence_path.exists():
             evidence=load(evidence_path)
@@ -831,13 +839,16 @@ def run_decomposition(ctx, api, choice):
                     and evidence["item_sha256"]==signal["evidence"]["item_sha256"]
                     and evidence["plan_blob"]==ctx.inventory[evidence["plan_path"]]["sha"],"decomposition snapshot binding")
         else:
-            evidence=planner.snapshot(ctx,signal,requirement)
+            evidence=planner.snapshot(ctx,signal,requirement,old=old) if planner is decomposition_v3 else planner.snapshot(ctx,signal,requirement)
             seal(evidence_path,evidence)
+        if planner is decomposition_v3:
+            require(decomposition_v3.prior_binding(evidence,old),"prior V2 expansion binding")
+            require(decomposition_v3.expansion_ready(evidence),"no new pinned source for evidence expansion")
         current_row(ctx.owner,request,"paused",False);ctx.guard.check()
         task=planner.prompt(evidence)
         intent=directory/(role+".intent.json")
         response=directory/(role+".response.json")
-        triage=decomposition_v2.scope_triage(evidence) if planner is decomposition_v2 else None
+        triage=decomposition_v2.scope_triage(evidence) if planner is not decomposition else None
         if triage is not None:
             require(not intent.exists() and not response.exists(),"protected plan has prior unexpected inference")
             reply=triage
@@ -869,6 +880,12 @@ def run_decomposition(ctx, api, choice):
           "verified_repairs":0,"queue_modified":False,"github_writes":False,
           "production_modified":False,"deployment_authorized":False,
           "inclusive_seconds":time.monotonic()-started}
+    if planner is decomposition_v3 and isinstance(evidence,dict):
+        nav=evidence.get("navigation",{})
+        data.update(navigation_source_paths=list(evidence.get("source_evidence",{})),
+                    navigation_edges=len(nav.get("edges",[])),
+                    navigation_test_paths=list(nav.get("related_test_evidence",{})),
+                    navigation_new_source_paths=evidence.get("prior_v2",{}).get("new_source_paths",[]))
     seal(directory/"summary.json",data);print(encode(data),flush=True)
     return data
 
@@ -882,18 +899,19 @@ def run_proposal_qualification(ctx,api,choice):
     row,parent,binding,directory=choice
     request=row["request"];started=time.monotonic()
     ctx.guard.check()
-    for path in (parent,parent/decomposition_v2.DIRECTORY,directory.parent,directory):
+    planner=decomposition_v3 if binding.get("decomposition_version")==3 else decomposition_v2
+    for path in (parent,parent/planner.DIRECTORY,directory.parent,directory):
         private_dir(path)
     try:
         # Re-read queue state and rebuild the exact binding; never trust the
         # candidate dictionary alone or a previously selected/stale row.
         live=queue_rows(ctx.owner.database).get(request)
         require(live is not None and live["instruction"]==row["instruction"],"qualification parent changed")
-        snapshot,proposal=qualification.bound_proposal(live,parent,ctx.head,ctx.inventory)
+        snapshot,proposal=qualification.bound_proposal(live,parent,ctx.head,ctx.inventory,planner=planner)
         step=next(x for x in proposal["steps"] if x["proposal_id"]==binding["proposal_id"])
         require(qualification.binding_for(snapshot,proposal,step,ctx.inventory)==binding,
                 "qualification candidate changed")
-        require(directory==parent/decomposition_v2.DIRECTORY/qualification.DIRECTORY/binding["proposal_id"],
+        require(directory==parent/planner.DIRECTORY/qualification.DIRECTORY/binding["proposal_id"],
                 "qualification directory binding")
         require(not (directory/"summary.json").exists(),"qualification already closed")
         require(not any(directory.iterdir()),"uncertain prior qualification; never repeat")
@@ -1020,7 +1038,7 @@ def main():
             active_audit=any((result_root(a["request"])/"started.json").exists()
                              or (result_root(a["request"])/"plan.json").exists() for a in audits[:1])
             qualified_choice=qualification.choose(ctx,rows,result_root) if not work and not active_audit else None
-            choice=decomposition_v2.choose(ctx,rows,result_root) if not work and not active_audit and qualified_choice is None else None
+            choice=decomposition_v3.choose(ctx,rows,result_root) if not work and not active_audit and qualified_choice is None else None
             if qualified_choice is not None:
                 qualification_result=run_proposal_qualification(ctx,api,qualified_choice)
             elif choice is not None:
