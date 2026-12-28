@@ -345,3 +345,47 @@ Events remain verification-only with `runtime_graph:true`,
 `plan_runtime_graph_attempts` / `plan_runtime_graph_checks_passed`. These
 are reviewed behavior observations, never verified repairs. Existing frozen
 single-module harnesses and historical evidence are unchanged.
+
+### Runtime graph compact evidence v2
+
+Live Fedora graph-v1 verification of a 19-module source closure timed out
+during prompt processing (16,853 tokens, 95% progress, 417.61 seconds;
+420-second HTTP timeout). The graph had passed sandbox preflight. Do not
+treat a larger context window, increased timeout, or reduced execution graph
+as a fix for needless model input.
+
+New graph verification uses `behavior-runtime-graph-v2`: all exact pinned
+modules are still compiled, initialized and invoked by the existing harness.
+A deterministic, separately sealed `model-evidence.json` includes a complete
+entry when it fits or exact numbered source-line excerpts, prioritized direct
+import evidence, blob identities, graph digest and the omitted-dependency
+count. Partial excerpts are not substitute source or a proof of omitted
+contracts. The model must defer when visible evidence cannot support a
+narrow behavior check. No mocks or new runtime permissions are introduced.
+The serialized evidence budget is 14,000 UTF-8 bytes; each planning/review
+user message is bounded to 22,000 UTF-8 bytes. These are **byte bounds**, not
+token guarantees. Plan generation uses at most 1,536 completion tokens and
+three to six meaningful distinct preservation cases; review uses 512 tokens.
+The host independently validates case shapes and the 5,000-byte test plan
+limit. The HTTP timeout, context window and inference cache policy are
+unchanged. Oversized evidence, tests, or review messages defer safely.
+
+Only a closed graph-v1 initial inference timeout with exact original binding,
+intact full graph/harness/preflight, matching request intent, no response,
+no tests or review, and at least one-third reduction in the new prompt may
+seed one distinct compact v2 attempt. All prior artifacts remain intact.
+Incomplete, tampered, reviewed or otherwise terminal v1 requests are not
+replayed. A v2 attempt is never repeated after closure or uncertainty.
+The full graph is re-collected and must match the prior graph pin before
+execution. The owner state, head and existing protected scope are rechecked.
+
+Each compact summary records `graph_prompt_version`, `model_evidence_sha256`,
+`model_full_plan_prompt_bytes`, `model_plan_prompt_bytes`,
+`model_review_prompt_bytes` and optional actual engine-reported
+`model_plan_usage` / `model_review_usage`. Raw model responses and timings
+remain private durable evidence; absent usage is null. Compare actual prompt
+processing, generation, acceptance and wall time on the next live attempt.
+This is read-only behavior verification, not a repair or integration proof.
+Evaluate further evidence retrieval, source-versioned symbol ranking,
+prompt-cache reuse and semantic reranking only against measured gaps and
+held-out checks; no changes to shared engine cache or installed models here.

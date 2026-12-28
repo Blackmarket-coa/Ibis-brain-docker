@@ -5,8 +5,11 @@ The original queue item, current pinned plan and exact source citation are the
 authority/evidence. A dependent step cannot run under this qualification route.
 """
 import re
+from pathlib import Path
 
 from . import plan_decomposition as v1, plan_decomposition_v2 as v2, plan_decomposition_v3 as v3
+from . import runtime_graph
+from .autonomous_schemas import response_format
 from .autonomous import MAX_SOURCE, SENSITIVE, object_response, validate_tests, test_receipt, red_green_baseline
 from .fedora import load, read
 from .draft_publisher import blob_sha
@@ -16,6 +19,7 @@ from .scheduler import digest, encode
 DIRECTORY = "qualification-v1"
 VERIFY_DIRECTORY = "behavior-verification-v1"
 GRAPH_DIRECTORY = "behavior-runtime-graph-v1"
+GRAPH_COMPACT_DIRECTORY = "behavior-runtime-graph-v2"
 VERSION = 1
 
 
@@ -164,7 +168,14 @@ def route_binding(snapshot, proposal, step, inventory, parent):
     # reinterpret a completed baseline, rejected review or uncertain request.
     if (directory/"summary.json").is_file():
         graph=graph_binding(verify,directory)
-        if graph is not None:return graph,planner_dir/GRAPH_DIRECTORY/binding["proposal_id"]
+        if graph is not None:
+            previous=planner_dir/GRAPH_DIRECTORY/binding["proposal_id"]
+            compact_dir=planner_dir/GRAPH_COMPACT_DIRECTORY/binding["proposal_id"]
+            if previous.exists() and any(previous.iterdir()):
+                compact=compact_timeout_binding(graph,previous,snapshot,inventory)
+                if compact is not None:return compact,compact_dir
+                return graph,previous
+            return {**graph,"graph_prompt_version":2},compact_dir
     return verify,directory
 
 
@@ -199,6 +210,55 @@ def graph_binding(binding,old):
                 "prior_verification_response_sha256":digest(response)}
     except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
 
+
+
+def compact_timeout_binding(binding,old,snapshot,inventory):
+    """Only a closed old preflight/initial timeout may seed a distinct compact
+    question. Never reissue an uncertain, completed or reviewed inference."""
+    try:
+        prior=load(old/"summary.json")
+        require(load(old/"binding.json")==binding
+                and prior.get("state")=="proposal_behavior_verification_deferred"
+                and prior.get("reason")=="TimeoutError: timed out"
+                and prior.get("qualification_version")==VERSION
+                and prior.get("runtime_graph") is True and prior.get("verification_only") is True
+                and prior.get("parent_request")==binding["parent_request"]
+                and prior.get("base_commit")==binding["base_commit"]
+                and prior.get("proposal_id")==binding["proposal_id"]
+                and prior.get("path")==binding["path"]
+                and prior.get("proposal_completed") is False
+                and all(prior.get(k)==0 for k in ("behavior_checks","behavior_checks_passed","behavior_fixture_cases","verified_repairs"))
+                and prior.get("behavior_plan_sha256") is None and prior.get("qualified_plan_sha256") is None
+                and all(prior.get(k) is False for k in ("execution_authorized","queue_modified","github_writes",
+                    "production_modified","deployment_authorized"))
+                and not any((old/p).exists() for p in ("verify-plan.response.json","verify-review.intent.json",
+                    "verify-review.response.json","tests.json","baseline-result.json","verification.json")),
+                "prior graph not a closed initial timeout")
+        raw=read(old/"runtime-graph.json");g=load(old/"runtime-graph.json")
+        require(digest(raw)==prior.get("runtime_graph_sha256") and raw==encode(g).encode()
+                and len(g["modules"])==prior.get("runtime_graph_modules"),"prior graph pin")
+        runtime_graph.validate_graph(g,binding["base_commit"],binding["path"],inventory)
+        require(g["modules"][binding["path"]]["blob"]==binding["blob"] and
+                binding["candidate"]["evidence_ref"]["quote"] in g["modules"][binding["path"]]["source"],
+                "prior graph source citation")
+        require(read(old/"test.mjs")==read(Path(__file__).resolve().parents[1]/"autonomous_test_graph.mjs"),
+                "prior graph harness pin")
+        preflight=encode({"path":binding["path"],"preflight":True}).encode()
+        require(read(old/"preflight.json")==preflight,"prior graph preflight identity")
+        receipt=test_receipt(load(old/"preflight-result.json"),raw,preflight,{"cases":[]})
+        require(receipt["surface"],"prior graph preflight surface")
+        intent=load(old/"verify-plan.intent.json")
+        original=runtime_graph.verification_prompt(g,snapshot["requirement"],binding["candidate"],receipt["surface"])
+        require(intent["messages"][-1]=={"role":"user","content":original}
+                and intent.get("max_tokens")==4096 and intent.get("stream") is False
+                and intent.get("response_format")==response_format("verify-plan"),"prior graph intent binding")
+        compact=runtime_graph.verification_prompt(g,snapshot["requirement"],binding["candidate"],receipt["surface"],compact=True)
+        require(len(original.encode())>=20000 and len(compact.encode())*3<=len(original.encode())*2,
+                "no material prompt reduction")
+        return {**binding,"graph_prompt_version":2,"prior_graph_summary_sha256":digest(read(old/"summary.json")),
+                "prior_graph_intent_sha256":digest(read(old/"verify-plan.intent.json")),
+                "prior_graph_sha256":digest(raw)}
+    except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
 
 
 def choose(ctx, rows, result_root):
