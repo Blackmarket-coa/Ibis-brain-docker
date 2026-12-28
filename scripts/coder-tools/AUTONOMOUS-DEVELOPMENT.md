@@ -510,3 +510,46 @@ source evidence, and must reject unsupported or vacuous checks. All summaries
 label partial verification, never settle the proposal, and count zero repairs.
 Live v5 qualification precedes any expansion of this capability into new
 graph work or a repair lane.
+
+### BF: deterministic repository-authored behavior replay
+
+The live v5 property planner repeated the previous unsupported response even
+though independent oracle tools were available. Do not create another model
+retry for that proposal. Instead, prioritize a separate zero-inference route
+on independent, eligible V3 single-module proposals with exact related unit
+test files, after resumable owner work and active audits and before new model
+qualification. The scheduler prefers a settled v5 route; other eligible new
+or deferred proposals can use the same capability. No repeat of an uncertain
+replay, no displacement of admitted work, no reopening old inference
+receipts or successful qualification. Existing model-authored test and
+review gates remain unchanged.
+
+The trusted host lexer/limited literal grammar reads at most two same-name
+pinned unit-test files, checking their exact Git blob identities, source
+scope and unambiguous direct relative named import. It never evaluates the
+test file, runs Jest, or executes setup/imports from it. It ignores comments,
+treats strings/regex as opaque, rejects ambiguous or template-bearing source,
+mock/setup suites, unsupported/dynamic test bodies, and only extracts whole
+recognized synchronous it/test bodies under root or literal describe blocks.
+Supported cases are direct existing-export calls with bounded literal JSON
+arguments, optional direct own-property paths, and toBe (primitive), toEqual
+(JSON observation), or toBeNull literal expectations. No fixtures, loops,
+wrapper functions, computed inputs, arbitrary code or invented expected
+values. Unsupported bodies remain untested; exact source path/blob/line/title
+is recorded per selected assertion. At most eight distinct invocations.
+A single independent repository-authored assertion is valid evidence here;
+this separate lane does not reduce minimum case counts for model-generated
+plans or repairs. Duplicate invocations are not counted again.
+Preserve authored input object insertion order in exact test bytes.
+
+Run the pinned source graph, not the test file, in the existing isolated
+networkless graph sandbox and existing grouped harness; preflight actual
+exports, freeze graph/test sources/provenance/tests, bind actual result to
+input hashes and recheck current proposal/owner/head and sealed artifacts.
+No new packages, native adapters, external commands, runtime access, or
+permission grants. One bounded attempt per proposal, whether passed, failed,
+or deferred; no model inference, no independent model review claimed.
+Summary and separate cycle counters label repository-authored *partial
+JSON-observable behavior* only, not original Jest suite semantics, proposal
+completion, discovery of a defect, or repair. Failure is evidence for further
+investigation, not authorization to modify the product.

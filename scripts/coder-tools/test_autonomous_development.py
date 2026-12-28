@@ -2624,3 +2624,116 @@ class RuntimeGraphTests(unittest.TestCase):
             self.assertIn("uncertain prior graph verification",result["reason"])
             ctx.model.ask.assert_not_called();ctx.graph_test.assert_not_called()
             self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_repository_replay_literal_reader_preserves_source_order(self):
+        from development_agent import repository_replay as rr
+        p="backend/src/lib/__tests__/sample.unit.spec.ts";entry="backend/src/lib/sample.ts"
+        raw=b"""import { canonicalJson as canonical, calc } from "../sample"
+describe("existing", () => {
+  // it("fake",()=>{expect(calc(9)).toBe(99)})
+  it("canonical", () => { expect(canonical({b:1,a:{d:[2,1],c:null}})).toBe('{"a":{"c":null,"d":[2,1]},"b":1}') })
+  it("property", () => {expect(calc(2).value).toBe(4)})
+  it("not literal", () => { expect(calc(foo())).toBe(7) })
+  it("partial body unsafe", () => { expect(calc(3)).toBe(3); bad() })
+  it.skip("disabled", () => { expect(calc(4)).toBe(4) })
+  it("nonprimitive identity", () => { expect(calc(5)).toBe({a:1}) })
+  it("duplicate invocation", () => { expect(calc(2)).toEqual({value:4}) })
+})
+"""
+        rows=rr.extract(p,raw,entry)
+        self.assertEqual([r["title"] for r in rows],["canonical","property","duplicate invocation"])
+        files=[{"path":p,"blob":blob_sha(raw),"source":raw.decode()}]
+        spec,prov=rr.plan(entry,files)
+        self.assertEqual(len(spec["cases"]),2)
+        self.assertEqual(prov[0]["line"],4)
+        self.assertIn(b'{"b":1,"a":{"d":[2,1],"c":null}}',rr.wire(spec))
+        self.assertEqual(spec["cases"][1]["expected"],{"at":["value"],"equals":4})
+        self.assertEqual(rr.plan(entry,files),(spec,prov))
+
+    def test_repository_replay_reader_conservatively_rejects_dynamic_sources(self):
+        from development_agent import repository_replay as rr
+        p="backend/src/lib/__tests__/x.test.ts";entry="backend/src/lib/x.ts"
+        good='import { f } from "../x"\nit("ok",()=>{expect(f(1)).toBe(2)})\n'
+        for code in ("jest.mock('../x')\n"+good,"beforeEach(()=>{})\n"+good,
+                     good+'const x=`abc`\n',good+'const n=1/2\n'):
+            with self.subTest(code=code),self.assertRaises(ValueError):rr.extract(p,code.encode(),entry)
+        for code in (good.replace("../x","../other"),good.replace("import { f }","import type { f }"),
+                     good.replace("f(1)","f(-0)"),good.replace("f(1)","f({__proto__:1})"),
+                     good.replace("it(","it.skip("),good.replace("it(","if (false) it("),
+                     'import { f } from "../x"\nconst x={ f: "it(\\"fake\\",()=>{expect(f(1)).toBe(2)})" }',
+                     'import { f } from "../x"\n// it("fake",()=>{expect(f(1)).toBe(2)})',
+                     good.replace('expect(f(1)).toBe(2)','expect(f(1)).not.toBe(2)')):
+            with self.subTest(code=code):self.assertEqual(rr.extract(p,code.encode(),entry),[])
+
+    def repository_replay_fixture(self,root):
+        from development_agent import repository_replay as rr
+        ctx,rows,parent,_,_=self.graph_choice(root)
+        path="backend/src/modules/portal-build/decide.test.ts"
+        raw=b'import { decide } from "./decide"\nit("actual contract",()=>{expect(decide(true).preview).toBe(true)})\n'
+        sha=blob_sha(raw);ctx.inventory[path]={"path":path,"type":"blob","mode":"100644","size":len(raw),"sha":sha}
+        old=ctx.source.blob.side_effect
+        ctx.source.blob.side_effect=lambda key:raw if key==sha else old(key)
+        choice=rr.choose(ctx,rows,parent)
+        self.assertIsNotNone(choice);self.assertIn(path,[r["path"] for r in choice[2]["test_files"]])
+        return ctx,rows,parent,choice
+
+    def test_repository_replay_executes_pinned_literal_without_inference(self):
+        import subprocess
+        from development_agent import repository_replay as rr
+        from run_autonomous_development import run_repository_replay
+        from unittest.mock import Mock,patch
+        for expected in (True,False):
+            with self.subTest(expected=expected),tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,choice=self.repository_replay_fixture(Path(tmp))
+                def execute(folder,harness,snap):
+                    g=json.loads(snap["A"]);entry=g["entry"];dep="backend/src/modules/portal-build/helper.ts"
+                    modules={entry:{"code":'const {x}=require("./helper");exports.decide=a=>({preview:a===true&&x});',"imports":{"./helper":dep}},
+                             dep:{"code":"exports.x="+("true" if expected else "false")+";","imports":{}}}
+                    code="import {runGraph} from './autonomous_test_graph_assertions.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+                    out=subprocess.check_output(["node","--input-type=module","-e",code,encode({"modules":modules,"entry":entry,"spec":json.loads(snap["B"])})],cwd=Path(__file__).parent,timeout=20)
+                    return {**json.loads(out),"hashes":{k:digest(v) for k,v in snap.items()}}
+                ctx.graph_test=Mock(side_effect=execute)
+                with patch("run_autonomous_development.queue_rows",return_value=rows),patch("run_autonomous_development.admission") as adm,patch("run_autonomous_development.handoff") as hand:
+                    result=run_repository_replay(ctx,None,choice)
+                    adm.assert_not_called();hand.assert_not_called()
+                ctx.model.ask.assert_not_called()
+                self.assertEqual(result["state"],"repository_behavior_checks_passed" if expected else "repository_behavior_mismatch")
+                self.assertEqual(result["behavior_checks"],1)
+                self.assertEqual(result["behavior_checks_passed"],int(expected))
+                self.assertFalse(result["model_reviewed"]);self.assertFalse(result["proposal_completed"])
+                self.assertEqual(result["verified_repairs"],0);self.assertIsNone(rr.choose(ctx,rows,parent))
+
+    def test_repository_replay_uncertain_or_ambiguous_never_executes(self):
+        from development_agent import repository_replay as rr
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_repository_replay
+        from unittest.mock import Mock,patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,choice=self.repository_replay_fixture(Path(tmp))
+            entry=choice[2]["path"];other=entry[:-3]+".js"
+            ctx.inventory[other]={**ctx.inventory[entry],"path":other}
+            self.assertIsNone(rr.choose(ctx,rows,parent))
+            del ctx.inventory[other]
+            choice[3].parent.mkdir(mode=0o700);choice[3].mkdir(mode=0o700)
+            seal(choice[3]/"binding.json",choice[2])
+            ctx.graph_test=Mock()
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_repository_replay(ctx,None,choice)
+            self.assertIn("uncertain prior repository replay",result["reason"])
+            ctx.graph_test.assert_not_called();ctx.model.ask.assert_not_called()
+            self.assertIsNone(rr.choose(ctx,rows,parent))
+
+    def test_repository_replay_canonical_order_negative_control(self):
+        import subprocess
+        from development_agent import repository_replay as rr
+        entry="backend/src/lib/sample.ts";p="backend/src/lib/__tests__/sample.test.ts"
+        raw=b"""import { canonical } from "../sample"
+it("sorts object keys",()=>{expect(canonical({b:1,a:2})).toBe('{"a":2,"b":1}')})"""
+        spec,_=rr.plan(entry,[{"path":p,"blob":blob_sha(raw),"source":raw.decode()}])
+        code="import {runGraph} from './autonomous_test_graph_assertions.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+        for implementation,passed in (
+                ("exports.canonical=x=>JSON.stringify(x);",False),
+                ("exports.canonical=x=>JSON.stringify(Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])));",True)):
+            data={"modules":{entry:{"code":implementation,"imports":{}}},"entry":entry,"spec":spec}
+            out=subprocess.check_output(["node","--input-type=module","-e",code,rr.wire(data).decode()],cwd=Path(__file__).parent,timeout=20)
+            self.assertEqual(json.loads(out)["checks"],{"repo_1":passed})
