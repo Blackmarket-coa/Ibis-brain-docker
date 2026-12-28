@@ -142,6 +142,85 @@ class AuditScreenTests(unittest.TestCase):
             with self.assertRaises(ValueError):prescreen_audits(ctx,signals,result_root)
 
 
+class AuditScoutTests(unittest.TestCase):
+    def fixture(self,root):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from development_agent.work_navigation import audit_signal
+        from development_agent.audit_screen import screen_source
+        import subprocess
+        inventory={};blobs={};screens=[]
+        for i in range(4):
+            path=f"backend/src/utils/item{i}.ts"
+            testpath=f"backend/src/utils/__tests__/item{i}.test.ts"
+            source=b"export const f = x => x;"
+            test=(f'import {{f}} from "../item{i}"; it("existing",()=>{{expect(f(7)).toBe({8 if i==1 else 7})}})').encode()
+            for name,raw in ((path,source),(testpath,test)):
+                sha=blob_sha(raw);blobs[sha]=raw
+                inventory[name]={"path":name,"size":len(raw),"sha":sha,"type":"blob","mode":"100644"}
+            screens.append((audit_signal(path,inventory[path]["sha"]),screen_source(source),0,False))
+        def test(directory,raw,tests,spec):
+            code="import {runCompiled} from './autonomous_test_clock.mjs';const s=JSON.parse(process.argv[1]);console.log(JSON.stringify(runCompiled(s.code,[],s.spec)));"
+            out=subprocess.check_output(["node","--input-type=module","-e",code,json.dumps({"code":raw.decode().replace("export const f","exports.f"),"spec":json.loads(tests)})],cwd=Path(__file__).parent,timeout=20)
+            return {**json.loads(out),"hashes":{"A":digest(raw),"B":digest(tests)}}
+        ctx=SimpleNamespace(head="a"*40,inventory=inventory,source=SimpleNamespace(blob=Mock(side_effect=blobs.__getitem__)),
+                            source_cache={},owner=SimpleNamespace(database="fixture"),guard=SimpleNamespace(check=lambda:None),
+                            harness=b"fixture",test=Mock(side_effect=test),model=SimpleNamespace(ask=Mock()))
+        return ctx,screens,lambda request:root/request
+
+    def test_mismatch_priority_fresh_cap_cache_and_no_admission(self):
+        from unittest.mock import patch
+        from run_autonomous_development import scout_audits
+        from development_agent import repository_controls as rc
+        with tempfile.TemporaryDirectory() as tmp,patch("run_autonomous_development.queue_rows",return_value={}),patch("run_autonomous_development.admit_audit") as admission:
+            ctx,screens,result_root=self.fixture(Path(tmp))
+            selected,observations=scout_audits(ctx,screens,result_root)
+            self.assertEqual(selected,screens[1][0])
+            self.assertEqual([(r[1],r[2],r[3]) for r in observations],[(1,1,False),(1,0,False)])
+            self.assertEqual(ctx.test.call_count,2)
+            selected,observations=scout_audits(ctx,screens,result_root)
+            self.assertEqual(selected,screens[1][0]);self.assertEqual(ctx.test.call_count,4)
+            self.assertEqual([r[3] for r in observations],[True,True,False,False])
+            selected,observations=scout_audits(ctx,screens,result_root)
+            self.assertEqual(selected,screens[1][0]);self.assertEqual(ctx.test.call_count,4)
+            self.assertTrue(all(r[3] for r in observations))
+            self.assertTrue(all(not (result_root(r[0]["request"])/"started.json").exists() for r in observations))
+            self.assertTrue(all(not (result_root(r[0]["request"])/"summary.json").exists() for r in observations))
+            self.assertTrue((result_root(selected["request"])/rc.DIRECTORY/"verification.json").exists())
+            ctx.model.ask.assert_not_called();admission.assert_not_called()
+
+    def test_tampered_observation_never_prioritized(self):
+        from unittest.mock import patch
+        from run_autonomous_development import scout_audits
+        from development_agent.fedora import load
+        with tempfile.TemporaryDirectory() as tmp,patch("run_autonomous_development.queue_rows",return_value={}):
+            ctx,screens,result_root=self.fixture(Path(tmp))
+            selected,_=scout_audits(ctx,screens,result_root)
+            root=result_root(selected["request"])
+            (root/"contract-test-0.txt").write_bytes(b"unbound test")
+            with self.assertRaises((RuntimeError,ValueError)):
+                scout_audits(ctx,screens,result_root)
+            ctx.model.ask.assert_not_called()
+
+    def test_preflight_deferred_no_false_failure_and_no_repeat(self):
+        from unittest.mock import patch
+        from run_autonomous_development import scout_audits,collect_repository_controls
+        from development_agent.fedora import read
+        with tempfile.TemporaryDirectory() as tmp,patch("run_autonomous_development.queue_rows",return_value={}):
+            ctx,screens,result_root=self.fixture(Path(tmp))
+            ctx.test.side_effect=ValueError("unsupported isolated fixture")
+            selected,observations=scout_audits(ctx,screens[:1],result_root)
+            self.assertIsNone(selected);self.assertEqual(observations[0][1:3],(0,0))
+            ctx.test.assert_called_once()
+            root=result_root(screens[0][0]["request"])
+            path=screens[0][0]["evidence"]["path"]
+            pin=digest(read(root/"contract-context.json"))
+            self.assertEqual(collect_repository_controls(ctx,root,path,read(root/"baseline.ts"),ctx.inventory,pin,lambda:None),(None,None))
+            self.assertIsNone(scout_audits(ctx,screens[:1],result_root)[0])
+            ctx.test.assert_called_once();ctx.model.ask.assert_not_called()
+
+
+
 class LocalSourceContextTests(unittest.TestCase):
     def test_relative_resolution_is_unambiguous_and_scope_bound(self):
         from development_agent.local_context import relative_references
