@@ -1070,12 +1070,33 @@ def run_decomposition(ctx, api, choice):
 def run_original_suite(ctx,state):
     """Read-only native Vitest observation; never create an admission or repair."""
     harness=(HERE/"autonomous_original_vitest.mjs").read_bytes()
+    identity=ctx.head+"-"+digest(harness)[:16]+"-"+IMAGE[7:23]
+    prior=state/original_suite.PRIOR_DIRECTORY/identity
+    prior_pin=None
+    if prior.exists():
+        # One narrowly qualified correction to a known v1 pre-execution
+        # parser rejection. Never re-run a v1 probe with any execution
+        # intent/receipt, native suite, or uncertain/other closed outcome.
+        if not prior.is_dir() or prior.resolve()!=prior or {p.name for p in prior.iterdir()}!={"runtime"}:return None
+        old=prior/"runtime"
+        if not old.is_dir() or old.resolve()!=old or {p.name for p in old.iterdir()}!={"summary.json"}:return None
+        summary=load(old/"summary.json")
+        if any(summary.get(k)!=v for k,v in {
+                "state":"original_suite_runtime_deferred","reason":original_suite.PRIOR_OVERRIDE_DEFERRAL,
+                "base_commit":ctx.head,"image":IMAGE,"harness_sha256":digest(harness),
+                "original_suite_checks":0,"original_suite_checks_passed":0,
+                "original_suite_runtime_ready":False,"verified_repairs":0,
+                "github_writes":False,"production_modified":False,"deployment_authorized":False}.items()):
+            return None
+        prior_pin=digest(read(old/"summary.json"))
     root=state/original_suite.DIRECTORY
     private_dir(root)
-    root=root/(ctx.head+"-"+digest(harness)[:16]+"-"+IMAGE[7:23])
+    root=root/identity
     private_dir(root)
     probe=root/"runtime"
     private_dir(probe)
+    versions={}
+    dependency_pin=None
 
     def fetch(inv):
         ctx.guard.check()
@@ -1089,7 +1110,10 @@ def run_original_suite(ctx,state):
         cases=receipt["cases"] if receipt else []
         data={"stage":"BF","state":status,"reason":reason[:400],"base_commit":ctx.head,
               "path":entry,"test_path":test,"image":IMAGE,"harness_sha256":digest(harness),
-              "original_suite":True,"scope":"one original Vitest test file; trusted Node-only configuration; exact direct versions; not full suite",
+              "original_suite":True,"original_suite_preflight_version":2,
+              "prior_preexecution_deferral_sha256":prior_pin,
+              "direct_dependency_versions":versions,"dependency_inputs_sha256":dependency_pin,
+              "scope":"one original Vitest test file; trusted Node-only configuration; exact direct versions; not full suite",
               "original_suite_checks":len(cases),"original_suite_checks_passed":sum(c["passed"] for c in cases),
               "original_suite_runtime_ready":status=="original_suite_runtime_ready",
               "repository_test_config_used":False,"full_suite":False,"model_reviewed":False,
@@ -1120,8 +1144,14 @@ def run_original_suite(ctx,state):
             return result(probe,started,"original_suite_runtime_deferred","uncertain prior runtime probe; never repeat")
         try:
             current()
-            manifest,lock,versions=original_suite.inputs(ctx.inventory,fetch)
+            manifest,lock,workspace,versions=original_suite.inputs(ctx.inventory,fetch)
             frozen(probe/"manifest.json",manifest);frozen(probe/"pnpm-lock.yaml",lock)
+            if workspace is not None:frozen(probe/original_suite.WORKSPACE,workspace)
+            dependency_receipt={"package.json":blob_sha(manifest),"pnpm-lock.yaml":blob_sha(lock),
+                    original_suite.WORKSPACE:blob_sha(workspace) if workspace is not None else None,
+                    "versions":versions,"prior_preexecution_deferral_sha256":prior_pin}
+            frozen(probe/"dependency-inputs.json",encode(dependency_receipt).encode())
+            dependency_pin=digest(read(probe/"dependency-inputs.json"))
             pack={"mode":"probe","versions":{k:versions[k] for k in sorted(original_suite.REQUIRED)}}
             receipt=execute(probe,pack)
             status="original_suite_runtime_ready" if receipt["state"]=="runtime_ready" else "original_suite_runtime_deferred"
@@ -1132,10 +1162,19 @@ def run_original_suite(ctx,state):
             return result(probe,started,"original_suite_runtime_deferred",type(exc).__name__+": "+str(exc)[:300])
     if load(probe/"summary.json")["state"]!="original_suite_runtime_ready":return None
     manifest,lock=read(probe/"manifest.json"),read(probe/"pnpm-lock.yaml")
-    for name,raw in (("package.json",manifest),("pnpm-lock.yaml",lock)):
-        inv=ctx.inventory[original_suite.PROJECT+"/"+name]
-        require(len(raw)==inv["size"] and blob_sha(raw)==inv["sha"],"original suite saved lock identity")
-    versions=original_suite.locked_versions(manifest,lock)
+    workspace_path=probe/original_suite.WORKSPACE
+    workspace=read(workspace_path) if workspace_path.exists() else None
+    for name,raw in (("package.json",manifest),("pnpm-lock.yaml",lock),(original_suite.WORKSPACE,workspace)):
+        inv=ctx.inventory.get(original_suite.PROJECT+"/"+name)
+        require((raw is None and inv is None) or
+                (raw is not None and inv is not None and len(raw)==inv["size"] and blob_sha(raw)==inv["sha"]),
+                "original suite saved dependency input identity")
+    versions=original_suite.locked_versions(manifest,lock,workspace)
+    dependency_receipt={"package.json":blob_sha(manifest),"pnpm-lock.yaml":blob_sha(lock),
+            original_suite.WORKSPACE:blob_sha(workspace) if workspace is not None else None,
+            "versions":versions,"prior_preexecution_deferral_sha256":prior_pin}
+    require(load(probe/"dependency-inputs.json")==dependency_receipt,"original suite dependency receipt changed")
+    dependency_pin=digest(read(probe/"dependency-inputs.json"))
     probe_pack={"mode":"probe","versions":{k:versions[k] for k in sorted(original_suite.REQUIRED)}}
     require(original_suite.validate_receipt(load(probe/"receipt.json"),encode(probe_pack).encode(),probe_pack)["state"]=="runtime_ready",
             "original suite probe receipt changed")
@@ -1151,7 +1190,7 @@ def run_original_suite(ctx,state):
             current()
             pack=original_suite.collect(ctx.head,entry,test,ctx.inventory,fetch,versions)
             receipt=execute(directory,pack)
-            return result(directory,started,"original_"+receipt["state"],receipt["reason"],receipt,entry,test)
+            return result(directory,started,"original_suite_deferred" if receipt["state"]=="deferred" else "original_"+receipt["state"],receipt["reason"],receipt,entry,test)
         except ReadThrottled:raise
         except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError,subprocess.TimeoutExpired) as exc:
             ctx.guard.check()

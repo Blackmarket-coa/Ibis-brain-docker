@@ -19,7 +19,10 @@ from .scheduler import digest, encode
 
 PROJECT="vendor-panel"
 PREFIX=PROJECT+"/src/"
-DIRECTORY="original-vitest-v1"
+DIRECTORY="original-vitest-v2"
+PRIOR_DIRECTORY="original-vitest-v1"
+PRIOR_OVERRIDE_DEFERRAL="ValueError: manifest/lock direct specifier differs"
+WORKSPACE="pnpm-workspace.yaml"
 PACKAGES={"vitest","vite","react","react-dom","date-fns","zod","lodash","@tanstack/react-query"}
 REQUIRED={"vitest","vite"}
 MAX_FILES=16
@@ -48,15 +51,64 @@ def exact(row,fetch,limit):
     return raw
 
 
-def locked_versions(manifest_raw,lock_raw):
-    """Small, fail-closed pnpm v9 single-root importer reader; no YAML execution."""
+def scalar(text):
+    # Only flat scalar text; do not interpret YAML quoting/escapes, aliases,
+    # tags, mapping values, commands or embedded configuration.
+    if text[:1] in ("'",'"'):
+        require(len(text)>=2 and text[-1]==text[0] and text[0] not in text[1:-1],
+                "unsupported quoted lock scalar")
+        text=text[1:-1]
+    require(text and not any(c in text for c in ("'",'"',"\\","\n","\r","\t")),
+            "unsupported lock scalar")
+    return text
+
+
+def stable_range(specifier,version):
+    m=re.fullmatch(r"(\^|~|>=)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)",specifier)
+    v=re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)",version)
+    require(m is not None and v is not None,"unsupported direct stable semver range")
+    base=tuple(map(int,m.groups()[1:]));actual=tuple(map(int,v.groups()))
+    op=m[1]
+    if op==">=":return actual>=base
+    if op=="~":return base<=actual<(base[0],base[1]+1,0)
+    if op=="^":
+        upper=(base[0]+1,0,0) if base[0] else ((0,base[1]+1,0) if base[1] else (0,0,base[2]+1))
+        return base<=actual<upper
+    return actual==base
+
+
+def flat_overrides(raw):
+    if raw is None:return {}
+    lines=raw.decode("utf-8").splitlines()
+    starts=[i for i,line in enumerate(lines) if line=="overrides:"]
+    require(len(starts)<=1,"duplicate overrides block")
+    if not starts:return {}
+    data={}
+    for line in lines[starts[0]+1:]:
+        if not line.strip() or line.lstrip().startswith("#"):continue
+        if not line[0].isspace():break
+        m=re.fullmatch(r"""  (['"][A-Za-z0-9_@./-]+['"]|[A-Za-z0-9_@./-]+): (.+)""",line)
+        require(m is not None,"unsupported workspace/lock override syntax")
+        name=scalar(m[1]);value=scalar(m[2])
+        require(name not in data,"duplicate workspace/lock override key")
+        require(re.fullmatch(r"(?:\^|~|>=)?[0-9]+\.[0-9]+\.[0-9]+",value),
+                "unsupported workspace/lock override value")
+        data[name]=value
+    return data
+
+
+def locked_versions(manifest_raw,lock_raw,workspace_raw=None):
+    """Pinned pnpm v9 single-root importer + matching workspace overrides."""
     manifest=json.loads(manifest_raw)
+    require(not manifest.get("pnpm",{}).get("overrides"),"legacy manifest overrides unsupported")
     declared={}
     for key in ("dependencies","devDependencies"):
         for name,specifier in manifest.get(key,{}).items():
             if name in PACKAGES:
                 require(name not in declared and type(specifier) is str,"ambiguous direct dependency")
                 declared[name]=specifier
+    overrides=flat_overrides(workspace_raw)
+    require(overrides==flat_overrides(lock_raw),"workspace/lock override mappings differ")
     lines=lock_raw.decode("utf-8").splitlines()
     require(lines and lines[0]=="lockfileVersion: '9.0'","unsupported lockfile format")
     starts=[i for i,line in enumerate(lines) if line=="importers:"]
@@ -69,23 +121,27 @@ def locked_versions(manifest_raw,lock_raw):
     for i,line in enumerate(region):
         m=re.fullmatch(r"      ('[^']+'|[A-Za-z0-9_@./-]+):",line)
         if not m:continue
-        name=m[1].strip("'")
+        name=scalar(m[1])
         if name not in declared:continue
         require(name not in versions and i+2<len(region),"duplicate lock package")
         spec=re.fullmatch(r"        specifier: (.+)",region[i+1])
         val=re.fullmatch(r"        version: (.+)",region[i+2])
-        require(spec and val and spec[1].strip("'\"")==declared[name],"manifest/lock direct specifier differs")
-        v=val[1].strip("'\"").split("(",1)[0]
-        require(VERSION.fullmatch(v),"unsupported direct lock resolution")
+        effective=overrides.get(name,declared[name])
+        require(spec and val and scalar(spec[1])==effective,"manifest/workspace/lock direct specifier differs: "+name)
+        v=scalar(val[1]).split("(",1)[0]
+        require(VERSION.fullmatch(v) and stable_range(effective,v) and stable_range(declared[name],v),
+                "locked version outside supported declared/effective range: "+name)
         versions[name]=v
-    require(REQUIRED<=versions.keys(),"Vitest/Vite lock entries missing")
+    require(REQUIRED<=versions.keys() and set(versions)==set(declared),"direct lock entries missing")
     return versions
 
 
 def inputs(inventory,fetch):
     manifest=exact(inventory[PROJECT+"/package.json"],fetch,32000)
     lock=exact(inventory[PROJECT+"/pnpm-lock.yaml"],fetch,2**20)
-    return manifest,lock,locked_versions(manifest,lock)
+    path=PROJECT+"/"+WORKSPACE
+    workspace=exact(inventory[path],fetch,32000) if path in inventory else None
+    return manifest,lock,workspace,locked_versions(manifest,lock,workspace)
 
 
 def resolve(path,specifier,inventory):
