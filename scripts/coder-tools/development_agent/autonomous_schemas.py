@@ -77,6 +77,14 @@ def response_format(role):
     if role=="decompose":
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition","schema":decomposition_schema()}}
+    if role=="graph-verify-plan":
+        schema=test_plan_schema(verification_only=True)
+        cases=schema["anyOf"][0]["properties"]["cases"]
+        cases["maxItems"]=6
+        case=cases["items"]
+        for key in ("mocks","globals"):del case["properties"][key]
+        case["properties"]["expected"]["anyOf"]=case["properties"]["expected"]["anyOf"][:4]
+        return {"type":"json_schema","json_schema":{"name":"ibis_compact_graph_verification","schema":schema}}
     if role in ("verify-plan","verify-plan-retry"):
         return {"type":"json_schema","json_schema":{
             "name":"ibis_behavior_verification","schema":test_plan_schema(verification_only=True)}}

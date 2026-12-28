@@ -246,7 +246,7 @@ class ModelTransportTests(unittest.TestCase):
         from run_autonomous_development import LocalModel
         from development_agent.autonomous_schemas import response_format
         roles = ("navigate", "select", "test-plan", "test-plan-retry",
-                 "test-review", "author", "review")
+                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = LocalModel(SimpleNamespace(check=Mock()), root)
@@ -260,6 +260,9 @@ class ModelTransportTests(unittest.TestCase):
                 self.assertEqual(path, "/v1/chat/completions")
                 self.assertEqual(packet["response_format"], response_format(role))
                 self.assertFalse(packet["stream"])
+                self.assertEqual(timeout,420)
+                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512}.get(role,4096))
+                self.assertFalse(packet["cache_prompt"])
                 self.assertNotIn("tools", packet)
                 return {"choices": [{"finish_reason": "stop",
                         "message": {"content": '{"ok":true}'}}]}
@@ -1909,14 +1912,14 @@ class RuntimeGraphTests(unittest.TestCase):
         import subprocess
         subprocess.run(["node",str(Path(__file__).with_name("test_autonomous_graph_runtime.mjs"))],check=True,timeout=20)
 
-    def graph_choice(self,root,*,external=False,deferral="Runtime imports unavailable",tamper=False):
+    def graph_choice(self,root,*,external=False,deferral="Runtime imports unavailable",tamper=False,large=False):
         from unittest.mock import patch
         from development_agent import proposal_qualification as q
         from development_agent.fedora import seal
         from run_autonomous_development import run_proposal_qualification
         raw=(b'import { z } from "zod"\n' if external else b'import { x } from "./helper"\n')+b'export function decide(answer: boolean) { return {preview: answer === true && x} }\n'
         dep="backend/src/modules/portal-build/helper.ts"
-        ctx,rows,parent,_=BehaviorVerificationTests().fixture(root,root_raw=raw,extra={dep:b'export const x=true\n'})
+        ctx,rows,parent,_=BehaviorVerificationTests().fixture(root,root_raw=raw,extra={dep:b'export const x=true\n'+(b'// unrelated fixture documentation: abcdefghijklmnopqrstuvwxyz0123456789\n'*290 if large else b'')})
         choice=q.choose(ctx,rows,parent)
         self.assertTrue(choice[2]["verification_only"])
         def ask(directory,role,task):
@@ -1946,14 +1949,14 @@ class RuntimeGraphTests(unittest.TestCase):
         import subprocess
         ctx,rows,parent,old,choice=self.graph_choice(root,external=external)
         self.assertTrue(choice[2]["runtime_graph"])
-        self.assertEqual(choice[3].parent.name,q.GRAPH_DIRECTORY)
+        self.assertEqual(choice[3].parent.name,q.GRAPH_COMPACT_DIRECTORY)
         original={p:p.read_bytes() for p in old[3].rglob("*") if p.is_file()}
         if uncertain:
             choice[3].parent.mkdir(mode=0o700);choice[3].mkdir(mode=0o700);seal(choice[3]/"verify-plan.intent.json",{"possible":True})
         roles=[]
         def ask(directory,role,task):
             roles.append(role)
-            reply=BehaviorVerificationTests.spec(mismatch) if role=="verify-plan" else {"approve":not reject,"reason":"fixture reviewer"}
+            reply=BehaviorVerificationTests.spec(mismatch) if role=="graph-verify-plan" else {"approve":not reject,"reason":"fixture reviewer"}
             seal(directory/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
             seal(directory/(role+".response.json"),ProposalQualificationTests.response(reply))
             return reply
@@ -1981,7 +1984,11 @@ class RuntimeGraphTests(unittest.TestCase):
             if external:self.assertIn("unsupported runtime dependency: zod",result["reason"])
         else:
             self.assertEqual(ctx.graph_test.call_count,2)
-            self.assertEqual(roles,["verify-plan","verify-review"])
+            self.assertEqual(roles,["graph-verify-plan","graph-verify-review"])
+            self.assertEqual(result["graph_prompt_version"],2)
+            self.assertEqual(result["model_evidence_sha256"],digest((choice[3]/"model-evidence.json").read_bytes()))
+            self.assertGreater(result["model_plan_prompt_bytes"],0)
+            self.assertGreater(result["model_review_prompt_bytes"],0)
             if reject:self.assertEqual(result["state"],"proposal_behavior_verification_deferred")
             else:
                 self.assertEqual(result["state"],"proposal_behavior_mismatch" if mismatch else "proposal_behavior_checks_passed")
@@ -1999,3 +2006,130 @@ class RuntimeGraphTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"cannot use mocks or globals"):validate_spec(spec)
         spec=BehaviorVerificationTests.spec();spec["cases"][0]["kind"]="red"
         with self.assertRaises(ValueError):validate_spec(spec)
+
+    def test_compact_view_is_deterministic_bounded_and_keeps_full_graph(self):
+        from development_agent import runtime_graph as rg
+        base,files,inv=self.fixture();entry=base+"entry.ts"
+        files[base+"middle.ts"]+=b'// irrelevant comments abcdefghijklmnopqrstuvwxyz0123456789\n'*340
+        files[base+"leaf.ts"]+=b'// unrelated definitions abcdefghijklmnopqrstuvwxyz0123456789\n'*340
+        for p,raw in files.items():inv[p].update(size=len(raw),sha=blob_sha(raw))
+        graph=rg.collect("a"*40,entry,inv,lambda row:files[row["path"]])
+        original=encode(graph)
+        candidate={"title":"Verify f","acceptance":"f returns x"}
+        view=rg.compact_view(graph,candidate)
+        self.assertEqual(view,rg.compact_view(graph,candidate))
+        self.assertEqual(view["graph_sha256"],digest(original.encode()))
+        self.assertEqual(view["entry"]["excerpt"],files[entry].decode())
+        self.assertTrue(view["entry"]["complete"])
+        self.assertEqual(view["module_count"],3)
+        self.assertEqual(view["omitted_dependency_count"],1)
+        self.assertEqual(view["dependencies"][0]["path"],base+"middle.ts")
+        self.assertFalse(view["dependencies"][0]["complete"])
+        self.assertIn('export { x } from "./leaf"',view["dependencies"][0]["excerpt"])
+        self.assertLessEqual(len(encode(view).encode()),rg.MAX_VIEW_BYTES)
+        full=rg.verification_prompt(graph,"Verify f",candidate,["f"])
+        compact=rg.verification_prompt(graph,"Verify f",candidate,["f"],compact=True)
+        self.assertLess(len(compact.encode()),len(full.encode())//3)
+        self.assertIn("omitted modules are not proof",compact)
+        self.assertEqual(encode(graph),original)
+        self.assertEqual(rg.validate_graph(graph,"a"*40,entry,inv),graph)
+
+    def closed_timeout(self,root):
+        from development_agent import runtime_graph as rg,proposal_qualification as q,plan_decomposition_v3 as v3
+        from development_agent.fedora import seal
+        from development_agent.autonomous_schemas import response_format
+        from run_autonomous_development import SYSTEM
+        ctx,rows,parent,fixture,choice=self.graph_choice(root,large=True)
+        row,pr,binding,folder=choice
+        legacy={k:v for k,v in binding.items() if k!="graph_prompt_version"}
+        old=folder.parent.parent/q.GRAPH_DIRECTORY/folder.name
+        old.parent.mkdir(mode=0o700);old.mkdir(mode=0o700)
+        snapshot,_=q.bound_proposal(row,pr,ctx.head,ctx.inventory,planner=v3)
+        graph=rg.collect(ctx.head,binding["path"],ctx.inventory,lambda r:ctx.source.blob(r["sha"]))
+        raw=encode(graph).encode()
+        preflight=encode({"path":binding["path"],"preflight":True}).encode()
+        seal(old/"binding.json",legacy);seal(old/"runtime-graph.json",raw)
+        seal(old/"test.mjs",Path(__file__).with_name("autonomous_test_graph.mjs").read_bytes())
+        seal(old/"preflight.json",preflight)
+        seal(old/"preflight-result.json",{"hashes":{"A":digest(raw),"B":digest(preflight)},"surface":["decide"],"checks":{}})
+        prompt=rg.verification_prompt(graph,snapshot["requirement"],binding["candidate"],["decide"])
+        seal(old/"verify-plan.intent.json",{"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":prompt}],
+             "temperature":0,"top_p":1,"max_tokens":4096,"stream":False,"cache_prompt":False,"response_format":response_format("verify-plan")})
+        summary={"state":"proposal_behavior_verification_deferred","reason":"TimeoutError: timed out","qualification_version":1,
+                 "runtime_graph":True,"verification_only":True,"parent_request":row["request"],"path":binding["path"],
+                 "base_commit":ctx.head,"proposal_id":binding["proposal_id"],"proposal_completed":False,
+                 "behavior_checks":0,"behavior_checks_passed":0,"behavior_fixture_cases":0,"verified_repairs":0,
+                 "behavior_plan_sha256":None,"qualified_plan_sha256":None,"execution_authorized":False,"queue_modified":False,
+                 "github_writes":False,"production_modified":False,"deployment_authorized":False,
+                 "runtime_graph_modules":len(graph["modules"]),"runtime_graph_sha256":digest(raw)}
+        seal(old/"summary.json",summary)
+        return ctx,rows,parent,old,folder
+
+    def test_only_terminal_large_initial_timeout_gets_new_compact_binding(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old,folder=self.closed_timeout(Path(tmp))
+            before={p:p.read_bytes() for p in old.iterdir()}
+            choice=q.choose(ctx,rows,parent)
+            self.assertIsNotNone(choice)
+            self.assertEqual(choice[3],folder)
+            self.assertEqual(choice[2]["graph_prompt_version"],2)
+            self.assertEqual(choice[2]["prior_graph_sha256"],digest(before[old/"runtime-graph.json"]))
+            self.assertEqual(choice[2]["prior_graph_summary_sha256"],digest(before[old/"summary.json"]))
+            self.assertEqual(choice[2]["prior_graph_intent_sha256"],digest(before[old/"verify-plan.intent.json"]))
+            for p,raw in before.items():self.assertEqual(p.read_bytes(),raw)
+            folder.parent.mkdir(mode=0o700);folder.mkdir(mode=0o700)
+            seal(folder/"summary.json",{"state":"fixture terminal"})
+            self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_timeout_binding_rejects_changed_or_completed_evidence(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal,load
+        for mode in ("response","review","graph","intent","harness","preflight","different_reason","uncertain"):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,old,folder=self.closed_timeout(Path(tmp))
+                if mode=="response":seal(old/"verify-plan.response.json",{"choices":[]})
+                elif mode=="review":seal(old/"verify-review.intent.json",{"possible":True})
+                elif mode=="graph":(old/"runtime-graph.json").write_bytes(b"{}")
+                elif mode=="intent":(old/"verify-plan.intent.json").write_text('{"messages":[]}')
+                elif mode=="harness":(old/"test.mjs").write_bytes(b"changed")
+                elif mode=="preflight":(old/"preflight-result.json").write_text("{}")
+                elif mode=="different_reason":
+                    summary=load(old/"summary.json");summary["reason"]="other deferral";(old/"summary.json").write_text(encode(summary))
+                elif mode=="uncertain":(old/"summary.json").unlink()
+                choice=q.choose(ctx,rows,parent)
+                if mode=="uncertain":self.assertEqual(choice[3],old)
+                else:self.assertIsNone(choice)
+
+    def test_compact_schema_and_host_validator_are_narrow(self):
+        from development_agent import runtime_graph as rg
+        from development_agent.autonomous_schemas import response_format
+        from copy import deepcopy
+        schema=response_format(rg.COMPACT_PLAN_ROLE)["json_schema"]["schema"]
+        cases=schema["anyOf"][0]["properties"]["cases"]
+        self.assertEqual(cases["maxItems"],6)
+        self.assertNotIn("mocks",cases["items"]["properties"])
+        self.assertNotIn("globals",cases["items"]["properties"])
+        self.assertEqual(len(cases["items"]["properties"]["expected"]["anyOf"]),4)
+        spec=BehaviorVerificationTests.spec()
+        self.assertEqual(rg.validate_compact_spec(spec),spec)
+        invalid=deepcopy(spec);invalid["cases"][0]["mocks"]={}
+        with self.assertRaisesRegex(ValueError,"cannot specify fixtures"):rg.validate_compact_spec(invalid)
+        invalid=deepcopy(spec);invalid["cases"][0]["expected"]={"textIncludes":"yes"}
+        with self.assertRaises(ValueError):rg.validate_compact_spec(invalid)
+        invalid=deepcopy(spec)
+        for i in range(4):
+            case=deepcopy(spec["cases"][0]);case.update(id="additional"+str(i),args=[i]);invalid["cases"].append(case)
+        with self.assertRaisesRegex(ValueError,"compact test count or size"):rg.validate_compact_spec(invalid)
+
+    def test_compact_usage_is_measured_not_inferred(self):
+        from development_agent import runtime_graph as rg
+        from development_agent.fedora import seal
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            self.assertIsNone(rg.reported_usage(folder,rg.COMPACT_PLAN_ROLE))
+            seal(folder/(rg.COMPACT_PLAN_ROLE+".response.json"),{"usage":{"prompt_tokens":3789,"completion_tokens":217,"total_tokens":4006}})
+            self.assertEqual(rg.reported_usage(folder,rg.COMPACT_PLAN_ROLE),{"prompt_tokens":3789,"completion_tokens":217})
+            seal(folder/(rg.COMPACT_REVIEW_ROLE+".response.json"),{"usage":{"prompt_tokens":True,"completion_tokens":-1}})
+            self.assertIsNone(rg.reported_usage(folder,rg.COMPACT_REVIEW_ROLE))
