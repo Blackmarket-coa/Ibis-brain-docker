@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context
+from development_agent import runtime_graph, graph_context, graph_assertions
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -149,7 +149,7 @@ class LocalModel:
         self.guard.check()
         body={"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
               "temperature":0,"top_p":1,"max_tokens":{runtime_graph.COMPACT_PLAN_ROLE:1536,
-                    runtime_graph.COMPACT_REVIEW_ROLE:512,graph_context.PLAN_ROLE:1536,graph_context.REVIEW_ROLE:512}.get(role,LIMIT),"stream":False,"cache_prompt":False,
+                    runtime_graph.COMPACT_REVIEW_ROLE:512,graph_context.PLAN_ROLE:1536,graph_context.REVIEW_ROLE:512,graph_assertions.PLAN_ROLE:1536,graph_assertions.REVIEW_ROLE:512}.get(role,LIMIT),"stream":False,"cache_prompt":False,
               # Constrain the test engineer's schema, not just JSON syntax.
               # Host-side object_response and role-specific validators remain mandatory.
               "response_format":response_format(role)}
@@ -913,10 +913,11 @@ def run_graph_verification(ctx,api,choice):
     """One new, inert question after a settled fixture dependency deferral."""
     row,parent,binding,directory=choice
     request=row["request"];started=time.monotonic();count=0;passed=0;pin=None;graph_pin=None;modules=0
-    expanded=binding.get("graph_prompt_version")==3
-    compact=binding.get("graph_prompt_version") in (2,3)
-    plan_role=graph_context.PLAN_ROLE if expanded else runtime_graph.COMPACT_PLAN_ROLE if compact else "verify-plan"
-    review_role=graph_context.REVIEW_ROLE if expanded else runtime_graph.COMPACT_REVIEW_ROLE if compact else "verify-review"
+    corrected=binding.get("graph_prompt_version")==4
+    expanded=binding.get("graph_prompt_version") in (3,4)
+    compact=binding.get("graph_prompt_version") in (2,3,4)
+    plan_role=graph_assertions.PLAN_ROLE if corrected else graph_context.PLAN_ROLE if expanded else runtime_graph.COMPACT_PLAN_ROLE if compact else "verify-plan"
+    review_role=graph_assertions.REVIEW_ROLE if corrected else graph_context.REVIEW_ROLE if expanded else runtime_graph.COMPACT_REVIEW_ROLE if compact else "verify-review"
     evidence_pin=None;prompt_bytes=0;review_bytes=0;full_prompt_bytes=0
     type_pin=None;type_files=0
     ctx.guard.check()
@@ -947,7 +948,7 @@ def run_graph_verification(ctx,api,choice):
         if "prior_graph_sha256" in binding:require(graph_pin==binding["prior_graph_sha256"],"timeout graph changed")
         current();require(ctx.source.ref("main")==ctx.head,"graph head changed")
         seal(directory/"binding.json",binding);frozen(directory/"runtime-graph.json",raw)
-        harness=(HERE/"autonomous_test_graph.mjs").read_bytes();frozen(directory/"test.mjs",harness)
+        harness=(HERE/("autonomous_test_graph_assertions.mjs" if corrected else "autonomous_test_graph.mjs")).read_bytes();frozen(directory/"test.mjs",harness)
         def execute(test_bytes):
             require(read(directory/"runtime-graph.json")==raw,"graph bytes changed")
             runtime_graph.validate_graph(load(directory/"runtime-graph.json"),ctx.head,binding["path"],ctx.inventory)
@@ -969,14 +970,24 @@ def run_graph_verification(ctx,api,choice):
             else:view=runtime_graph.compact_view(graph,binding["candidate"])
             evidence=encode(view).encode()
             frozen(directory/"model-evidence.json",evidence);evidence_pin=digest(evidence)
-        prompt=(graph_context.plan_prompt(requirement,binding["candidate"],receipt["surface"],view) if expanded else
+        if corrected:
+            require(evidence_pin==binding["prior_expanded_evidence_sha256"]
+                    and type_pin==binding["prior_type_only_evidence_sha256"]
+                    and receipt["surface"]==binding["prior_expanded_surface"],"corrected graph evidence or surface changed")
+            old=directory.parent.parent/qualification.GRAPH_EVIDENCE_DIRECTORY/binding["proposal_id"]
+            prior_raw=read(old/(graph_context.PLAN_ROLE+".response.json"))
+            require(digest(prior_raw)==binding["prior_expanded_response_sha256"],"rejected response changed")
+            prior=object_response(prior_raw)
+            require(graph_assertions.validation_failure(prior)==binding["validation_feedback"],"validation feedback changed")
+        prompt=(graph_assertions.plan_prompt(requirement,binding["candidate"],receipt["surface"],view,prior,binding["validation_feedback"]) if corrected else
+                graph_context.plan_prompt(requirement,binding["candidate"],receipt["surface"],view) if expanded else
                 runtime_graph.verification_prompt(graph,requirement,binding["candidate"],receipt["surface"],compact=compact))
         prompt_bytes=len(prompt.encode())
         current();require(ctx.source.ref("main")==ctx.head,"graph head changed")
         reply=ctx.model.ask(directory,plan_role,prompt)
         if set(reply)=={"unsupported"} and type(reply["unsupported"]) is str and 0<len(reply["unsupported"])<=1000:
             raise TestPlanDeferred("test engineer deferred: "+reply["unsupported"])
-        spec=(runtime_graph.validate_compact_spec if compact else runtime_graph.validate_spec)(reply)
+        spec=graph_assertions.validate_grouped_spec(reply,receipt["surface"]) if corrected else (runtime_graph.validate_compact_spec if compact else runtime_graph.validate_spec)(reply)
         if expanded:require(read(directory/"type-only-evidence.json")==source_bytes_only and
                             read(directory/"model-evidence.json")==evidence,"expanded model evidence changed")
         require(not qualification.protected_text(spec["requirement"]),"graph verification test scope")
@@ -985,7 +996,8 @@ def run_graph_verification(ctx,api,choice):
         require(observed["surface"]==receipt["surface"],"runtime graph export surface changed")
         seal(directory/"baseline-result.json",observed)
         current()
-        review=(graph_context.review_prompt(requirement,binding["candidate"],spec,observed,view) if expanded else
+        review=(graph_assertions.review_prompt(requirement,binding["candidate"],spec,observed,view) if corrected else
+                graph_context.review_prompt(requirement,binding["candidate"],spec,observed,view) if expanded else
                 runtime_graph.review_prompt(graph,requirement,binding["candidate"],spec,observed,compact=compact))
         review_bytes=len(review.encode())
         reviewer=ctx.model.ask(directory,review_role,review)
@@ -1001,6 +1013,7 @@ def run_graph_verification(ctx,api,choice):
         if compact:report.update(model_evidence_sha256=evidence_pin,model_plan_prompt_bytes=prompt_bytes,
                                  model_full_plan_prompt_bytes=full_prompt_bytes,model_review_prompt_bytes=review_bytes)
         if expanded:report.update(type_only_evidence_sha256=type_pin,type_only_evidence_files=type_files)
+        if corrected:report.update(assertion_contract="grouped-projections-v1",validation_feedback=binding["validation_feedback"])
         seal(directory/"verification.json",report);pin=digest(read(directory/"verification.json"))
         count=len(spec["cases"]);passed=sum(observed["checks"].values())
         state="proposal_behavior_checks_passed" if passed==count else "proposal_behavior_mismatch"
@@ -1022,6 +1035,8 @@ def run_graph_verification(ctx,api,choice):
                              model_review_usage=runtime_graph.reported_usage(directory,review_role))
     if expanded:result.update(evidence_requests=binding["evidence_requests"],type_only_evidence_sha256=type_pin,
                               type_only_evidence_files=type_files)
+    if corrected:result.update(assertion_contract="grouped-projections-v1",validation_feedback=binding["validation_feedback"],
+                               prior_expanded_response_sha256=binding["prior_expanded_response_sha256"])
     seal(directory/"summary.json",result);print(encode(result),flush=True)
     return result
 

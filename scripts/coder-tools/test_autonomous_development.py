@@ -246,7 +246,7 @@ class ModelTransportTests(unittest.TestCase):
         from run_autonomous_development import LocalModel
         from development_agent.autonomous_schemas import response_format
         roles = ("navigate", "select", "test-plan", "test-plan-retry",
-                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review", "graph-evidence-plan", "graph-evidence-review")
+                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review", "graph-evidence-plan", "graph-evidence-review", "graph-assertion-plan", "graph-assertion-review")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = LocalModel(SimpleNamespace(check=Mock()), root)
@@ -261,7 +261,7 @@ class ModelTransportTests(unittest.TestCase):
                 self.assertEqual(packet["response_format"], response_format(role))
                 self.assertFalse(packet["stream"])
                 self.assertEqual(timeout,420)
-                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512,"graph-evidence-plan":1536,"graph-evidence-review":512}.get(role,4096))
+                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512,"graph-evidence-plan":1536,"graph-evidence-review":512,"graph-assertion-plan":1536,"graph-assertion-review":512}.get(role,4096))
                 self.assertFalse(packet["cache_prompt"])
                 self.assertNotIn("tools", packet)
                 return {"choices": [{"finish_reason": "stop",
@@ -2294,3 +2294,156 @@ class RuntimeGraphTests(unittest.TestCase):
             self.assertIn("uncertain prior graph verification",result["reason"])
             ctx.model.ask.assert_not_called();ctx.graph_test.assert_not_called()
             self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def closed_expanded(self,root):
+        from development_agent import graph_context as gc,proposal_qualification as q
+        from development_agent.fedora import seal
+        from development_agent.autonomous_schemas import response_format
+        from run_autonomous_development import SYSTEM,run_proposal_qualification
+        from unittest.mock import Mock,patch
+        ctx,rows,parent,_=self.closed_compact(root)
+        choice=q.choose(ctx,rows,parent)
+        self.assertEqual(choice[2]["graph_prompt_version"],3)
+        def ask(folder,role,task):
+            self.assertEqual(role,gc.PLAN_ROLE)
+            reply=BehaviorVerificationTests.spec()
+            reply["cases"][2]["args"]=reply["cases"][0]["args"]
+            seal(folder/(role+".intent.json"),{"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
+                 "temperature":0,"top_p":1,"max_tokens":1536,"stream":False,"cache_prompt":False,"response_format":response_format(role)})
+            seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        def execute(folder,harness,snap):
+            self.assertTrue(json.loads(snap["B"])["preflight"])
+            return {"hashes":{k:digest(v) for k,v in snap.items()},"surface":["decide"],"checks":{}}
+        ctx.model.ask.side_effect=ask;ctx.graph_test=Mock(side_effect=execute)
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            result=run_proposal_qualification(ctx,None,choice)
+        self.assertIn("duplicate test invocation",result["reason"])
+        self.assertEqual(result["behavior_checks"],0)
+        self.assertEqual(ctx.graph_test.call_count,1)
+        ctx.model.ask.reset_mock();ctx.graph_test.reset_mock()
+        return ctx,rows,parent,choice[3]
+
+    def test_assertion_correction_exact_preexecution_failure_only(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        for mode in ("response","intent","evidence","type","harness","preflight","summary","review","tests","uncertain"):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp:
+                ctx,rows,parent,old=self.closed_expanded(Path(tmp))
+                choice=q.choose(ctx,rows,parent)
+                self.assertIsNotNone(choice)
+                self.assertEqual(choice[2]["graph_prompt_version"],4)
+                self.assertIn("duplicate test invocation",choice[2]["validation_feedback"])
+                names={"response":"graph-evidence-plan.response.json","intent":"graph-evidence-plan.intent.json",
+                       "evidence":"model-evidence.json","type":"type-only-evidence.json","harness":"test.mjs",
+                       "preflight":"preflight-result.json","summary":"summary.json"}
+                if mode in names:(old/names[mode]).write_bytes(b"{}")
+                elif mode=="review":seal(old/"graph-evidence-review.intent.json",{"started":True})
+                elif mode=="tests":seal(old/"tests.json",{"started":True})
+                else:(old/"summary.json").unlink()
+                choice=q.choose(ctx,rows,parent)
+                if mode=="uncertain":self.assertEqual(choice[3],old)
+                else:self.assertIsNone(choice)
+
+    def test_assertion_correction_reuses_exact_graph_and_is_terminal(self):
+        from development_agent import graph_assertions as ga,proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import Mock,patch
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old=self.closed_expanded(Path(tmp))
+            receipts={p:p.read_bytes() for p in old.iterdir()}
+            choice=q.choose(ctx,rows,parent);self.assertEqual(choice[3].parent.name,q.GRAPH_ASSERTION_DIRECTORY)
+            roles=[]
+            def ask(folder,role,task):
+                roles.append(role)
+                self.assertIn("nested own-property path",task)
+                if role==ga.PLAN_ROLE:
+                    self.assertIn("duplicate test invocation",task)
+                    self.assertIn("rejected_plan",task)
+                    reply=BehaviorVerificationTests.spec()
+                else:reply={"approve":True,"reason":"fixture reviewer"}
+                seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+                seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+                return reply
+            def execute(folder,harness,snap):
+                self.assertEqual(snap["A"],receipts[old/"runtime-graph.json"])
+                self.assertEqual(harness,(Path(__file__).parent/"autonomous_test_graph_assertions.mjs").read_bytes())
+                g=json.loads(snap["A"]);entry=g["entry"];dep="backend/src/modules/portal-build/helper.ts"
+                modules={entry:{"code":'const {x}=require("./helper");exports.decide=a=>({preview:a===true&&x});',"imports":{"./helper":dep}},
+                         dep:{"code":"exports.x=true;","imports":{}}}
+                code="import {runGraph} from './autonomous_test_graph_assertions.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+                args=encode({"modules":modules,"entry":entry,"spec":json.loads(snap["B"])})
+                out=subprocess.check_output(["node","--input-type=module","-e",code,args],cwd=Path(__file__).parent,timeout=20)
+                return {**json.loads(out),"hashes":{k:digest(v) for k,v in snap.items()}}
+            ctx.model.ask.side_effect=ask;ctx.graph_test=Mock(side_effect=execute)
+            with patch("run_autonomous_development.queue_rows",return_value=rows),patch("run_autonomous_development.admission") as adm,patch("run_autonomous_development.handoff") as hand:
+                result=run_proposal_qualification(ctx,None,choice)
+                adm.assert_not_called();hand.assert_not_called()
+            self.assertEqual(result["state"],"proposal_behavior_checks_passed")
+            self.assertEqual(result["behavior_checks_passed"],3)
+            self.assertEqual(result["verified_repairs"],0)
+            self.assertFalse(result["proposal_completed"])
+            self.assertEqual(roles,[ga.PLAN_ROLE,ga.REVIEW_ROLE])
+            self.assertEqual(ctx.graph_test.call_count,2)
+            for p,data in receipts.items():self.assertEqual(p.read_bytes(),data)
+            self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_assertion_correction_is_not_replayed_after_uncertain_start(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old=self.closed_expanded(Path(tmp))
+            choice=q.choose(ctx,rows,parent)
+            choice[3].parent.mkdir(mode=0o700);choice[3].mkdir(mode=0o700)
+            seal(choice[3]/"graph-assertion-plan.intent.json",{"possibly_sent":True})
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_proposal_qualification(ctx,None,choice)
+            self.assertIn("uncertain prior graph verification",result["reason"])
+            ctx.model.ask.assert_not_called();ctx.graph_test.assert_not_called()
+            self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_grouped_assertions_do_not_weaken_graph_validation(self):
+        from development_agent import graph_assertions as ga
+        from development_agent.autonomous_schemas import response_format
+        from copy import deepcopy
+        spec=BehaviorVerificationTests.spec()
+        spec["cases"][0]["expected"]={"all":[{"at":["preview"],"equals":True},{"at":["items",0,"value"],"equals":7}]}
+        self.assertEqual(ga.validate_grouped_spec(spec,["decide"]),spec)
+        for mode in ("invocation","path","index","unsafe","red","mocks","extra","size","export"):
+            with self.subTest(mode=mode):
+                bad=deepcopy(spec);case=bad["cases"][0];group=case["expected"]["all"]
+                if mode=="invocation":bad["cases"][1]["args"]=case["args"]
+                elif mode=="path":group[1]=deepcopy(group[0])
+                elif mode=="index":group[0]["at"]=["items","0","value"]
+                elif mode=="unsafe":group[1]["at"]=["constructor"]
+                elif mode=="red":case["kind"]="red"
+                elif mode=="mocks":case["mocks"]={}
+                elif mode=="extra":case["expected"]["return"]=True
+                elif mode=="size":group.extend([{"at":[str(i)],"equals":0} for i in range(3)])
+                elif mode=="export":case["export"]="absent"
+                with self.assertRaises(ValueError):ga.validate_grouped_spec(bad,["decide"])
+        def expected(role):
+            return response_format(role)["json_schema"]["schema"]["anyOf"][0]["properties"]["cases"]["items"]["properties"]["expected"]["anyOf"]
+        self.assertEqual(len(expected("graph-evidence-plan")),4)
+        self.assertEqual(expected(ga.PLAN_ROLE)[:4],expected("graph-evidence-plan"))
+        self.assertEqual(expected(ga.PLAN_ROLE)[4]["properties"]["all"]["maxItems"],4)
+        self.assertIsNone(ga.validation_failure({"unsupported":"No evidence"}))
+        self.assertIsNone(ga.validation_failure(BehaviorVerificationTests.spec()))
+
+    def test_grouped_runner_executes_once_and_reports_conjunction(self):
+        import subprocess
+        from development_agent import graph_assertions as ga
+        entry="example.ts"
+        modules={entry:{"code":"let count=0; exports.f=a=>({first:++count,nested:{value:count},arr:[a]});","imports":{}}}
+        spec={"requirement":"fixture","cases":[
+            {"id":"one","kind":"preserve","export":"f","args":[1],"expected":{"all":[{"at":["first"],"equals":1},{"at":["nested","value"],"equals":1},{"at":["arr",0],"equals":1}]}},
+            {"id":"wrong","kind":"preserve","export":"f","args":[2],"expected":{"all":[{"at":["first"],"equals":1},{"at":["arr",0],"equals":3}]}},
+            {"id":"missing","kind":"preserve","export":"f","args":[3],"expected":{"all":[{"at":["first"],"equals":1},{"at":["missing"],"equals":None}]}}]}
+        ga.validate_grouped_spec(spec,["f"])
+        code="import {runGraph} from './autonomous_test_graph_assertions.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+        out=subprocess.check_output(["node","--input-type=module","-e",code,encode({"modules":modules,"entry":entry,"spec":spec})],cwd=Path(__file__).parent,timeout=20)
+        self.assertEqual(json.loads(out)["checks"],{"one":True,"wrong":False,"missing":False})
