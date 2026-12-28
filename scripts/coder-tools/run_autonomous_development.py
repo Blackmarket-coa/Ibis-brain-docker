@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties
+from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -909,6 +909,97 @@ def run_decomposition(ctx, api, choice):
     return data
 
 
+def run_repository_replay(ctx,api,choice):
+    """Execute only pinned, repository-authored, directly extractable literal checks."""
+    row,parent,binding,directory=choice
+    request=row["request"];started=time.monotonic();count=passed=0;pin=None;modules=0;graph_pin=None
+    ctx.guard.check()
+    for d in (parent,parent/decomposition_v3.DIRECTORY,directory.parent,directory):private_dir(d)
+    def current():
+        live=queue_rows(ctx.owner.database).get(request)
+        require(live is not None and live["instruction"]==row["instruction"],"replay parent changed")
+        snapshot,proposal=qualification.bound_proposal(live,parent,ctx.head,ctx.inventory,planner=decomposition_v3)
+        step=next(s for s in proposal["steps"] if s["proposal_id"]==binding["proposal_id"])
+        require(repository_replay.binding_for(snapshot,proposal,step,ctx.inventory)==binding,"replay proposal changed")
+        ctx.guard.check()
+        return live,snapshot
+    try:
+        live,snapshot=current()
+        require(not (directory/"summary.json").exists() and not any(directory.iterdir()),"uncertain prior repository replay; never repeat")
+        signal,requirement=signal_data(live,api,ctx.source,ctx.inventory)
+        require(signal["kind"]=="plan" and requirement==snapshot["requirement"],"replay requirement changed")
+        require(ctx.source.ref("main")==ctx.head,"replay head changed")
+        def fetch(inv):
+            current_row(ctx.owner,request,"paused",False);ctx.guard.check()
+            return source_bytes(ctx.source,inv,getattr(ctx,"source_cache",None))
+        files=[]
+        for evidence in binding["test_files"]:
+            inv=ctx.inventory[evidence["path"]];raw=fetch(inv)
+            require(inv["sha"]==evidence["blob"] and inv["size"]==evidence["size"]==len(raw)
+                    and blob_sha(raw)==evidence["blob"],"replay test blob changed")
+            files.append({"path":evidence["path"],"blob":evidence["blob"],"source":raw.decode("utf-8")})
+        spec,provenance=repository_replay.plan(binding["path"],files)
+        seal(directory/"binding.json",binding)
+        source_receipt=encode(files).encode();frozen(directory/"test-sources.json",source_receipt)
+        seal(directory/"provenance.json",provenance)
+        require(spec["cases"],"no directly extractable literal test assertions; full suite not run")
+        graph=runtime_graph.collect(ctx.head,binding["path"],ctx.inventory,fetch)
+        runtime_graph.validate_graph(graph,ctx.head,binding["path"],ctx.inventory)
+        entry=graph["modules"][binding["path"]]
+        require(entry["blob"]==binding["blob"] and binding["candidate"]["evidence_ref"]["quote"] in entry["source"],
+                "replay graph entry citation changed")
+        graph_raw=encode(graph).encode();graph_pin=digest(graph_raw);modules=len(graph["modules"])
+        current();require(ctx.source.ref("main")==ctx.head,"replay head changed")
+        frozen(directory/"runtime-graph.json",graph_raw)
+        harness=(HERE/"autonomous_test_graph_assertions.mjs").read_bytes();frozen(directory/"test.mjs",harness)
+        def execute(test_bytes):
+            current()
+            require(read(directory/"runtime-graph.json")==graph_raw and read(directory/"test-sources.json")==source_receipt
+                    and read(directory/"test.mjs")==harness,"replay bound inputs changed")
+            result=ctx.graph_test(directory,harness,{"A":graph_raw,"B":test_bytes})
+            current()
+            return result
+        preflight=encode({"path":binding["path"],"preflight":True}).encode()
+        frozen(directory/"preflight.json",preflight)
+        receipt=test_receipt(execute(preflight),graph_raw,preflight,{"cases":[]})
+        require(all(c["export"] in receipt["surface"] for c in spec["cases"]),"replay expected export missing")
+        seal(directory/"preflight-result.json",receipt)
+        # Preserve authored object insertion order rather than sorting input keys.
+        tests=repository_replay.wire({**spec,"path":binding["path"]})
+        frozen(directory/"tests.json",tests)
+        observed=test_receipt(execute(tests),graph_raw,tests,spec)
+        require(observed["surface"]==receipt["surface"],"replay export surface changed")
+        seal(directory/"baseline-result.json",observed)
+        current();require(ctx.source.ref("main")==ctx.head,"replay head changed")
+        require(read(directory/"test-sources.json")==source_receipt and load(directory/"provenance.json")==provenance
+                and repository_replay.wire(repository_replay.plan(binding["path"],load(directory/"test-sources.json"))[0])==repository_replay.wire(spec)
+                and repository_replay.plan(binding["path"],load(directory/"test-sources.json"))[1]==provenance
+                and read(directory/"tests.json")==tests and load(directory/"baseline-result.json")==observed
+                and load(directory/"binding.json")==binding and read(directory/"runtime-graph.json")==graph_raw
+                and read(directory/"test.mjs")==harness,"replay evidence changed")
+        report={"binding":binding,"test_sources_sha256":digest(source_receipt),"provenance":provenance,
+                "runtime_graph_sha256":graph_pin,"test_sha256":digest(tests),"harness_sha256":digest(harness),
+                "image":IMAGE,"baseline":observed,"partial_verification":True,"model_reviewed":False,
+                "execution_authorized":False}
+        seal(directory/"verification.json",report);pin=digest(read(directory/"verification.json"))
+        count=len(spec["cases"]);passed=sum(observed["checks"].values())
+        state="repository_behavior_checks_passed" if count==passed else "repository_behavior_mismatch"
+        reason="replayed existing literal JSON-observable assertions only; not original suite, model review, proposal completion or repair"
+    except ReadThrottled:raise
+    except (RuntimeError,ValueError,KeyError,TypeError,IndexError,StopIteration,OSError) as exc:
+        ctx.guard.check();state="repository_behavior_verification_deferred";reason=type(exc).__name__+": "+str(exc)[:400]
+    result={"stage":"BF","state":state,"parent_request":request,"base_commit":ctx.head,
+            "proposal_id":binding["proposal_id"],"path":binding["path"],"reason":reason,
+            "repository_replay":True,"partial_verification":True,"verification_only":True,
+            "runtime_graph":True,"runtime_graph_modules":modules,"runtime_graph_sha256":graph_pin,
+            "behavior_checks":count,"behavior_checks_passed":passed,"behavior_plan_sha256":pin,
+            "model_reviewed":False,"proposal_completed":False,"verified_repairs":0,"execution_authorized":False,
+            "queue_modified":False,"github_writes":False,"production_modified":False,"deployment_authorized":False,
+            "inclusive_seconds":time.monotonic()-started}
+    seal(directory/"summary.json",result);print(encode(result),flush=True)
+    return result
+
+
 def run_graph_verification(ctx,api,choice):
     """One new, inert question after a settled fixture dependency deferral."""
     row,parent,binding,directory=choice
@@ -1214,15 +1305,18 @@ def main():
             # source inspection regardless of the discovery backlog.
             work=selected[:1]
             audits=audit_candidates(inventory,set(rows),state,head)
-            screens=[];screened_out=0;decomposition_result=None;qualification_result=None
+            screens=[];screened_out=0;decomposition_result=None;qualification_result=None;replay_result=None
             # Only when the existing queue is exhausted, and never displace the
             # next resumable audit. Spend one cycle on approved plan decomposition
             # instead of another speculative source audit.
             active_audit=any((result_root(a["request"])/"started.json").exists()
                              or (result_root(a["request"])/"plan.json").exists() for a in audits[:1])
-            qualified_choice=qualification.choose(ctx,rows,result_root) if not work and not active_audit else None
-            choice=decomposition_v3.choose(ctx,rows,result_root) if not work and not active_audit and qualified_choice is None else None
-            if qualified_choice is not None:
+            replay_choice=repository_replay.choose(ctx,rows,result_root) if not work and not active_audit else None
+            qualified_choice=qualification.choose(ctx,rows,result_root) if not work and not active_audit and replay_choice is None else None
+            choice=decomposition_v3.choose(ctx,rows,result_root) if not work and not active_audit and replay_choice is None and qualified_choice is None else None
+            if replay_choice is not None:
+                replay_result=run_repository_replay(ctx,api,replay_choice)
+            elif qualified_choice is not None:
                 qualification_result=run_proposal_qualification(ctx,api,qualified_choice)
             elif choice is not None:
                 decomposition_result=run_decomposition(ctx,api,choice)
@@ -1292,6 +1386,9 @@ def main():
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "repository_replay_attempts":int(replay_result is not None),
+            "repository_replay_checks":replay_result["behavior_checks"] if replay_result else 0,
+            "repository_replay_checks_passed":replay_result["behavior_checks_passed"] if replay_result else 0,
             "plan_qualification_attempts":int(qualification_result is not None and not qualification_result.get("verification_only")),
             "plan_behavior_verification_attempts":int(qualification_result is not None and qualification_result.get("verification_only") is True),
             "plan_runtime_graph_attempts":int(qualification_result is not None and qualification_result.get("runtime_graph") is True),
