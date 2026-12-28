@@ -246,7 +246,7 @@ class ModelTransportTests(unittest.TestCase):
         from run_autonomous_development import LocalModel
         from development_agent.autonomous_schemas import response_format
         roles = ("navigate", "select", "test-plan", "test-plan-retry",
-                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review", "graph-evidence-plan", "graph-evidence-review", "graph-assertion-plan", "graph-assertion-review")
+                 "test-review", "author", "review", "graph-verify-plan", "graph-verify-review", "graph-evidence-plan", "graph-evidence-review", "graph-assertion-plan", "graph-assertion-review", "graph-property-plan", "graph-property-review")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = LocalModel(SimpleNamespace(check=Mock()), root)
@@ -261,7 +261,7 @@ class ModelTransportTests(unittest.TestCase):
                 self.assertEqual(packet["response_format"], response_format(role))
                 self.assertFalse(packet["stream"])
                 self.assertEqual(timeout,420)
-                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512,"graph-evidence-plan":1536,"graph-evidence-review":512,"graph-assertion-plan":1536,"graph-assertion-review":512}.get(role,4096))
+                self.assertEqual(packet["max_tokens"],{"graph-verify-plan":1536,"graph-verify-review":512,"graph-evidence-plan":1536,"graph-evidence-review":512,"graph-assertion-plan":1536,"graph-assertion-review":512,"graph-property-plan":1536,"graph-property-review":512}.get(role,4096))
                 self.assertFalse(packet["cache_prompt"])
                 self.assertNotIn("tools", packet)
                 return {"choices": [{"finish_reason": "stop",
@@ -2447,3 +2447,180 @@ class RuntimeGraphTests(unittest.TestCase):
         code="import {runGraph} from './autonomous_test_graph_assertions.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
         out=subprocess.check_output(["node","--input-type=module","-e",code,encode({"modules":modules,"entry":entry,"spec":spec})],cwd=Path(__file__).parent,timeout=20)
         self.assertEqual(json.loads(out)["checks"],{"one":True,"wrong":False,"missing":False})
+
+    def closed_grouped(self,root,reason="Cannot derive the exact SHA-256 expected hash without executing code"):
+        from development_agent import graph_assertions as ga,proposal_qualification as q
+        from development_agent.fedora import seal
+        from development_agent.autonomous_schemas import response_format
+        from run_autonomous_development import SYSTEM,run_proposal_qualification
+        from unittest.mock import Mock,patch
+        ctx,rows,parent,_=self.closed_expanded(root)
+        choice=q.choose(ctx,rows,parent)
+        self.assertEqual(choice[2]["graph_prompt_version"],4)
+        def ask(folder,role,task):
+            self.assertEqual(role,ga.PLAN_ROLE)
+            reply={"unsupported":reason}
+            seal(folder/(role+".intent.json"),{"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
+                "temperature":0,"top_p":1,"max_tokens":1536,"stream":False,"cache_prompt":False,"response_format":response_format(role)})
+            seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+            return reply
+        def execute(folder,harness,snap):
+            self.assertTrue(json.loads(snap["B"])["preflight"])
+            return {"hashes":{k:digest(v) for k,v in snap.items()},"surface":["decide"],"checks":{}}
+        ctx.model.ask.side_effect=ask;ctx.graph_test=Mock(side_effect=execute)
+        with patch("run_autonomous_development.queue_rows",return_value=rows):
+            result=run_proposal_qualification(ctx,None,choice)
+        self.assertIn("test engineer deferred",result["reason"])
+        self.assertEqual(result["behavior_checks"],0)
+        self.assertEqual(ctx.graph_test.call_count,1)
+        ctx.model.ask.reset_mock();ctx.graph_test.reset_mock()
+        return ctx,rows,parent,choice[3]
+
+    def test_property_binding_exact_closed_oracle_deferral(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        for mode in ("response","intent","evidence","type","harness","preflight","summary","review","tests","uncertain","unrelated"):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as tmp:
+                kw={"reason":"Cannot establish a valid input from source"} if mode=="unrelated" else {}
+                ctx,rows,parent,old=self.closed_grouped(Path(tmp),**kw)
+                choice=q.choose(ctx,rows,parent)
+                if mode=="unrelated":
+                    self.assertIsNone(choice);continue
+                self.assertEqual(choice[2]["graph_prompt_version"],5)
+                names={"response":"graph-assertion-plan.response.json","intent":"graph-assertion-plan.intent.json",
+                       "evidence":"model-evidence.json","type":"type-only-evidence.json","harness":"test.mjs",
+                       "preflight":"preflight-result.json","summary":"summary.json"}
+                if mode in names:(old/names[mode]).write_bytes(b"{}")
+                elif mode=="review":seal(old/"graph-assertion-review.intent.json",{"started":True})
+                elif mode=="tests":seal(old/"tests.json",{"started":True})
+                else:(old/"summary.json").unlink()
+                choice=q.choose(ctx,rows,parent)
+                if mode=="uncertain":self.assertEqual(choice[3],old)
+                else:self.assertIsNone(choice)
+
+    def test_property_plan_validation_and_independent_oracle(self):
+        from development_agent import graph_properties as gp
+        from development_agent.autonomous_schemas import response_format
+        from copy import deepcopy
+        spec={"requirement":"sample","cases":[
+            {"id":"a","kind":"preserve","export":"hash","args":["abc"],"expected":{"sha256_utf8":"abc"}},
+            {"id":"b","kind":"preserve","export":"hash","args":["XYZ"],"expected":{"relation":{"kind":"different","case":"a"}}},
+            {"id":"c","kind":"preserve","export":"hash","args":["x"],"expected":{"repeat_equal":True}},
+            {"id":"d","kind":"preserve","export":"hash","args":[""],"expected":{"sha256_hex":True}}]}
+        exe=gp.materialize(spec,["hash"])
+        self.assertEqual(exe["cases"][0]["expected"],{"return":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"})
+        self.assertEqual(spec["cases"][0]["expected"],{"sha256_utf8":"abc"})
+        for mode in ("duplicate","forward","self","other-export","unknown","kind","red","mocks","no-anchor","no-property",
+                     "oversize","extra","repeat-limit","bad-hex"):
+            with self.subTest(mode=mode):
+                bad=deepcopy(spec);a,b,c,d=bad["cases"]
+                if mode=="duplicate":b["args"]=a["args"]
+                elif mode=="forward":b["expected"]["relation"]["case"]="c"
+                elif mode=="self":b["expected"]["relation"]["case"]="b"
+                elif mode=="other-export":b["export"]="other"
+                elif mode=="unknown":b["expected"]["relation"]["case"]="none"
+                elif mode=="kind":b["expected"]["relation"]["kind"]="less"
+                elif mode=="red":a["kind"]="red"
+                elif mode=="mocks":a["mocks"]={}
+                elif mode=="no-anchor":a["expected"]={"sha256_hex":True}
+                elif mode=="no-property":
+                    for row in bad["cases"]:row["expected"]={"return":"literal"}
+                elif mode=="oversize":a["expected"]={"sha256_utf8":"é"*513}
+                elif mode=="extra":a["expected"]["return"]="fake"
+                elif mode=="repeat-limit":
+                    b["expected"]=d["expected"]={"repeat_equal":True}
+                elif mode=="bad-hex":d["expected"]={"sha256_hex":False}
+                with self.assertRaises(ValueError):gp.materialize(bad,["hash","other"])
+        schema=response_format(gp.PLAN_ROLE)["json_schema"]["schema"]
+        branches=schema["anyOf"][0]["properties"]["cases"]["items"]["properties"]["expected"]["anyOf"]
+        self.assertEqual(len(branches),9)
+        self.assertIsNone(gp.oracle_deferral({"unsupported":"No defect exists"}))
+        self.assertIsNotNone(gp.oracle_deferral({"unsupported":"Cannot derive expected SHA-256 digests"}))
+
+    def test_property_runner_checks_real_oracle_and_return_relations(self):
+        from development_agent import graph_properties as gp
+        import subprocess
+        entry="example.ts"
+        modules={entry:{"code":'const {createHash}=require("node:crypto");exports.hash=x=>createHash("sha256").update(x.toLowerCase()).digest("hex");exports.fail=x=>{throw TypeError("bad")};',"imports":{"node:crypto":"@native/sha256"}}}
+        spec={"requirement":"fixture","cases":[
+            {"id":"a","kind":"preserve","export":"hash","args":["ABC"],"expected":{"sha256_utf8":"abc"}},
+            {"id":"b","kind":"preserve","export":"hash","args":["abc"],"expected":{"relation":{"kind":"equal","case":"a"}}},
+            {"id":"c","kind":"preserve","export":"hash","args":["x"],"expected":{"relation":{"kind":"different","case":"a"}}},
+            {"id":"d","kind":"preserve","export":"hash","args":["y"],"expected":{"repeat_equal":True}},
+            {"id":"e","kind":"preserve","export":"hash","args":["z"],"expected":{"sha256_hex":True}},
+            {"id":"f","kind":"preserve","export":"hash","args":["bad"],"expected":{"sha256_utf8":"wrong"}}]}
+        code="import {runGraph} from './autonomous_test_graph_properties.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+        def run(spec):
+            exe=gp.materialize(spec,["hash","fail"])
+            out=subprocess.check_output(["node","--input-type=module","-e",code,encode({"modules":modules,"entry":entry,"spec":exe})],cwd=Path(__file__).parent,timeout=20)
+            return json.loads(out)["checks"]
+        self.assertEqual(run(spec),{"a":True,"b":True,"c":True,"d":True,"e":True,"f":False})
+        spec["cases"][1]["expected"]["relation"]["kind"]="different"
+        spec["cases"][2]["expected"]["relation"]["kind"]="equal"
+        spec["cases"][3]["export"]="fail"
+        spec["cases"][4]["export"]="fail"
+        spec["cases"][5]["export"]="fail"
+        spec["cases"][5]["expected"]={"relation":{"kind":"equal","case":"d"}}
+        self.assertEqual(run(spec),{"a":True,"b":False,"c":False,"d":False,"e":False,"f":False})
+
+    def test_property_lane_real_runtime_and_independent_review(self):
+        from development_agent import graph_properties as gp,proposal_qualification as q
+        from development_agent.fedora import seal,load
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import Mock,patch
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old=self.closed_grouped(Path(tmp))
+            receipts={p:p.read_bytes() for p in old.iterdir()}
+            choice=q.choose(ctx,rows,parent);self.assertEqual(choice[3].parent.name,q.GRAPH_PROPERTY_DIRECTORY)
+            roles=[]
+            def ask(folder,role,task):
+                roles.append(role);self.assertIn("partial",task.lower())
+                if role==gp.PLAN_ROLE:
+                    self.assertIn("Cannot derive the exact SHA-256",task)
+                    reply=BehaviorVerificationTests.spec()
+                    reply["cases"][1]["expected"]={"repeat_equal":True}
+                    reply["cases"][2]["expected"]={"relation":{"kind":"equal","case":"false"}}
+                else:reply={"approve":True,"reason":"fixture reviewer"}
+                seal(folder/(role+".intent.json"),{"messages":[{"role":"user","content":task}]})
+                seal(folder/(role+".response.json"),ProposalQualificationTests.response(reply))
+                return reply
+            def execute(folder,harness,snap):
+                self.assertEqual(snap["A"],receipts[old/"runtime-graph.json"])
+                self.assertEqual(harness,(Path(__file__).parent/"autonomous_test_graph_properties.mjs").read_bytes())
+                g=json.loads(snap["A"]);entry=g["entry"];dep="backend/src/modules/portal-build/helper.ts"
+                modules={entry:{"code":'const {x}=require("./helper");exports.decide=a=>({preview:a===true&&x});',"imports":{"./helper":dep}},
+                         dep:{"code":"exports.x=true;","imports":{}}}
+                code="import {runGraph} from './autonomous_test_graph_properties.mjs';const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(runGraph(a.modules,a.entry,a.spec)));"
+                out=subprocess.check_output(["node","--input-type=module","-e",code,encode({"modules":modules,"entry":entry,"spec":json.loads(snap["B"])})],cwd=Path(__file__).parent,timeout=20)
+                return {**json.loads(out),"hashes":{k:digest(v) for k,v in snap.items()}}
+            ctx.model.ask.side_effect=ask;ctx.graph_test=Mock(side_effect=execute)
+            with patch("run_autonomous_development.queue_rows",return_value=rows),patch("run_autonomous_development.admission") as adm,patch("run_autonomous_development.handoff") as hand:
+                result=run_proposal_qualification(ctx,None,choice)
+                adm.assert_not_called();hand.assert_not_called()
+            self.assertEqual(result["state"],"proposal_behavior_checks_passed")
+            self.assertEqual(result["behavior_checks_passed"],3)
+            self.assertTrue(result["partial_verification"])
+            self.assertEqual(result["verified_repairs"],0)
+            self.assertFalse(result["proposal_completed"])
+            self.assertEqual(roles,[gp.PLAN_ROLE,gp.REVIEW_ROLE])
+            self.assertEqual(ctx.graph_test.call_count,2)
+            self.assertEqual(result["property_plan_sha256"],digest((choice[3]/"property-plan.json").read_bytes()))
+            for p,data in receipts.items():self.assertEqual(p.read_bytes(),data)
+            self.assertIsNone(q.choose(ctx,rows,parent))
+
+    def test_property_attempt_uncertain_never_replays(self):
+        from development_agent import proposal_qualification as q
+        from development_agent.fedora import seal
+        from run_autonomous_development import run_proposal_qualification
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,rows,parent,old=self.closed_grouped(Path(tmp))
+            choice=q.choose(ctx,rows,parent)
+            choice[3].parent.mkdir(mode=0o700);choice[3].mkdir(mode=0o700)
+            seal(choice[3]/"graph-property-plan.intent.json",{"possibly_sent":True})
+            with patch("run_autonomous_development.queue_rows",return_value=rows):
+                result=run_proposal_qualification(ctx,None,choice)
+            self.assertIn("uncertain prior graph verification",result["reason"])
+            ctx.model.ask.assert_not_called();ctx.graph_test.assert_not_called()
+            self.assertIsNone(q.choose(ctx,rows,parent))

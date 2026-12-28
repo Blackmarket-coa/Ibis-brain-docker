@@ -77,7 +77,7 @@ def response_format(role):
     if role=="decompose":
         return {"type":"json_schema","json_schema":{
             "name":"ibis_plan_decomposition","schema":decomposition_schema()}}
-    if role in ("graph-verify-plan","graph-evidence-plan","graph-assertion-plan"):
+    if role in ("graph-verify-plan","graph-evidence-plan","graph-assertion-plan","graph-property-plan"):
         schema=test_plan_schema(verification_only=True)
         cases=schema["anyOf"][0]["properties"]["cases"]
         cases["maxItems"]=6
@@ -85,11 +85,15 @@ def response_format(role):
         for key in ("mocks","globals"):del case["properties"][key]
         expected=case["properties"]["expected"]
         expected["anyOf"]=expected["anyOf"][:4]
-        if role=="graph-assertion-plan":
+        if role in ("graph-assertion-plan","graph-property-plan"):
             from copy import deepcopy
             expected["anyOf"].append(closed({"all":{"type":"array","minItems":2,"maxItems":4,
                                                    "items":deepcopy(expected["anyOf"][3])}}))
-        return {"type":"json_schema","json_schema":{"name":"ibis_grouped_graph_verification" if role=="graph-assertion-plan"
+        if role=="graph-property-plan":
+            expected["anyOf"].extend([closed({"sha256_utf8":{"type":"string","maxLength":1024}}),
+                closed({"sha256_hex":{"const":True}}),closed({"repeat_equal":{"const":True}}),
+                closed({"relation":closed({"kind":{"type":"string","enum":["equal","different"]},"case":bounded_string(60)})})])
+        return {"type":"json_schema","json_schema":{"name":"ibis_property_graph_verification" if role=="graph-property-plan" else "ibis_grouped_graph_verification" if role=="graph-assertion-plan"
                                                      else "ibis_compact_graph_verification","schema":schema}}
     if role in ("verify-plan","verify-plan-retry"):
         return {"type":"json_schema","json_schema":{

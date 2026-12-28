@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import plan_decomposition as v1, plan_decomposition_v2 as v2, plan_decomposition_v3 as v3
-from . import runtime_graph, graph_context, graph_assertions
+from . import runtime_graph, graph_context, graph_assertions, graph_properties
 from .autonomous_schemas import response_format
 from .autonomous import MAX_SOURCE, SENSITIVE, object_response, validate_tests, test_receipt, red_green_baseline
 from .fedora import load, read
@@ -22,6 +22,7 @@ GRAPH_DIRECTORY = "behavior-runtime-graph-v1"
 GRAPH_COMPACT_DIRECTORY = "behavior-runtime-graph-v2"
 GRAPH_EVIDENCE_DIRECTORY = "behavior-runtime-graph-v3"
 GRAPH_ASSERTION_DIRECTORY = "behavior-runtime-graph-v4"
+GRAPH_PROPERTY_DIRECTORY = "behavior-runtime-graph-v5"
 VERSION = 1
 
 
@@ -183,7 +184,12 @@ def route_binding(snapshot, proposal, step, inventory, parent):
                     expanded_dir=planner_dir/GRAPH_EVIDENCE_DIRECTORY/binding["proposal_id"]
                     if (expanded_dir/"summary.json").exists():
                         corrected=assertion_correction_binding(expanded,expanded_dir,snapshot,inventory)
-                        if corrected is not None:return corrected,planner_dir/GRAPH_ASSERTION_DIRECTORY/binding["proposal_id"]
+                        if corrected is not None:
+                            corrected_dir=planner_dir/GRAPH_ASSERTION_DIRECTORY/binding["proposal_id"]
+                            if (corrected_dir/"summary.json").is_file():
+                                properties=property_binding(corrected,corrected_dir,snapshot,inventory)
+                                if properties is not None:return properties,planner_dir/GRAPH_PROPERTY_DIRECTORY/binding["proposal_id"]
+                            return corrected,corrected_dir
                     return expanded,expanded_dir
             return compact,compact_dir
     return verify,directory
@@ -395,6 +401,72 @@ def assertion_correction_binding(binding,old,snapshot,inventory):
                 "prior_expanded_response_sha256":digest(response),
                 "prior_expanded_evidence_sha256":digest(evidence),"prior_type_only_evidence_sha256":digest(type_raw),
                 "prior_expanded_surface":receipt["surface"],"validation_feedback":reason}
+    except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
+
+
+def property_binding(binding,old,snapshot,inventory):
+    """One settled inability to compute an exact oracle; never replay old work."""
+    try:
+        prior=load(old/"summary.json")
+        require(load(old/"binding.json")==binding
+                and prior.get("state")=="proposal_behavior_verification_deferred"
+                and prior.get("graph_prompt_version")==4 and prior.get("qualification_version")==VERSION
+                and prior.get("runtime_graph") is True and prior.get("verification_only") is True
+                and prior.get("assertion_contract")=="grouped-projections-v1"
+                and all(prior.get(k)==binding[k] for k in ("parent_request","base_commit","proposal_id","path",
+                    "evidence_requests","validation_feedback","prior_expanded_response_sha256"))
+                and prior.get("proposal_completed") is False
+                and all(prior.get(k)==0 for k in ("behavior_checks","behavior_checks_passed","behavior_fixture_cases",
+                                                "verified_repairs","model_review_prompt_bytes"))
+                and prior.get("model_review_usage") is None and prior.get("behavior_plan_sha256") is None
+                and prior.get("qualified_plan_sha256") is None
+                and all(prior.get(k) is False for k in ("execution_authorized","queue_modified","github_writes",
+                    "production_modified","deployment_authorized"))
+                and not any((old/p).exists() for p in ("graph-assertion-review.intent.json","graph-assertion-review.response.json",
+                    "tests.json","baseline-result.json","verification.json","plan.json")),
+                "prior grouped graph not a settled oracle deferral")
+        raw=read(old/"runtime-graph.json");g=load(old/"runtime-graph.json")
+        require(raw==encode(g).encode() and digest(raw)==prior.get("runtime_graph_sha256")==binding["prior_graph_sha256"]
+                and len(g["modules"])==prior.get("runtime_graph_modules"),"prior grouped graph pin")
+        runtime_graph.validate_graph(g,binding["base_commit"],binding["path"],inventory)
+        require(read(old/"test.mjs")==read(Path(__file__).resolve().parents[1]/"autonomous_test_graph_assertions.mjs"),
+                "prior grouped harness pin")
+        preflight=encode({"path":binding["path"],"preflight":True}).encode()
+        require(read(old/"preflight.json")==preflight,"prior grouped preflight identity")
+        receipt=test_receipt(load(old/"preflight-result.json"),raw,preflight,{"cases":[]})
+        require(receipt["surface"]==binding["prior_expanded_surface"],"prior grouped preflight surface")
+        type_raw=read(old/"type-only-evidence.json");type_only=load(old/"type-only-evidence.json")
+        require(type_raw==encode(type_only).encode() and digest(type_raw)==prior.get("type_only_evidence_sha256")==binding["prior_type_only_evidence_sha256"]
+                and len(type_only["files"])==prior.get("type_only_evidence_files"),"prior grouped source-only pin")
+        view,source_only=graph_context.expand(g,binding["candidate"],inventory,binding["evidence_requests"],
+            lambda row:type_only["files"][row["path"]]["source"].encode())
+        evidence=encode(view).encode()
+        require(source_only==type_only and read(old/"model-evidence.json")==evidence
+                and digest(evidence)==prior.get("model_evidence_sha256")==binding["prior_expanded_evidence_sha256"],
+                "prior grouped evidence pin")
+        expanded=old.parent.parent/GRAPH_EVIDENCE_DIRECTORY/binding["proposal_id"]
+        expanded_raw=read(expanded/(graph_context.PLAN_ROLE+".response.json"))
+        require(digest(expanded_raw)==binding["prior_expanded_response_sha256"],"prior rejected plan pin")
+        rejected=object_response(expanded_raw)
+        require(graph_assertions.validation_failure(rejected)==binding["validation_feedback"],"prior validation feedback")
+        role=graph_assertions.PLAN_ROLE
+        prompt=graph_assertions.plan_prompt(snapshot["requirement"],binding["candidate"],receipt["surface"],view,rejected,binding["validation_feedback"])
+        intent=load(old/(role+".intent.json"))
+        require(intent["messages"][-1]=={"role":"user","content":prompt}
+                and intent.get("max_tokens")==1536 and intent.get("stream") is False
+                and intent.get("cache_prompt") is False and intent.get("response_format")==response_format(role)
+                and prior.get("model_plan_prompt_bytes")==len(prompt.encode())
+                and prior.get("model_full_plan_prompt_bytes")==len(runtime_graph.verification_prompt(g,snapshot["requirement"],
+                    binding["candidate"],receipt["surface"]).encode()),"prior grouped intent binding")
+        response=read(old/(role+".response.json"));reply=object_response(response)
+        reason=graph_properties.oracle_deferral(reply)
+        require(reason is not None and reason==prior["reason"]
+                and prior.get("model_plan_usage")==runtime_graph.reported_usage(old,role),"prior not exact oracle deferral")
+        graph_properties.plan_prompt(snapshot["requirement"],binding["candidate"],receipt["surface"],view,reply)
+        return {**binding,"graph_prompt_version":5,
+                "prior_grouped_summary_sha256":digest(read(old/"summary.json")),
+                "prior_grouped_intent_sha256":digest(read(old/(role+".intent.json"))),
+                "prior_grouped_response_sha256":digest(response),"oracle_deferral":reason}
     except (RuntimeError,ValueError,KeyError,IndexError,TypeError,OSError):return None
 
 

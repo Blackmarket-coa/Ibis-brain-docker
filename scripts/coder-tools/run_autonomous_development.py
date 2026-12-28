@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context, graph_assertions
+from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -149,7 +149,7 @@ class LocalModel:
         self.guard.check()
         body={"model":"local","messages":[{"role":"system","content":SYSTEM},{"role":"user","content":task}],
               "temperature":0,"top_p":1,"max_tokens":{runtime_graph.COMPACT_PLAN_ROLE:1536,
-                    runtime_graph.COMPACT_REVIEW_ROLE:512,graph_context.PLAN_ROLE:1536,graph_context.REVIEW_ROLE:512,graph_assertions.PLAN_ROLE:1536,graph_assertions.REVIEW_ROLE:512}.get(role,LIMIT),"stream":False,"cache_prompt":False,
+                    runtime_graph.COMPACT_REVIEW_ROLE:512,graph_context.PLAN_ROLE:1536,graph_context.REVIEW_ROLE:512,graph_assertions.PLAN_ROLE:1536,graph_assertions.REVIEW_ROLE:512,graph_properties.PLAN_ROLE:1536,graph_properties.REVIEW_ROLE:512}.get(role,LIMIT),"stream":False,"cache_prompt":False,
               # Constrain the test engineer's schema, not just JSON syntax.
               # Host-side object_response and role-specific validators remain mandatory.
               "response_format":response_format(role)}
@@ -913,13 +913,14 @@ def run_graph_verification(ctx,api,choice):
     """One new, inert question after a settled fixture dependency deferral."""
     row,parent,binding,directory=choice
     request=row["request"];started=time.monotonic();count=0;passed=0;pin=None;graph_pin=None;modules=0
-    corrected=binding.get("graph_prompt_version")==4
-    expanded=binding.get("graph_prompt_version") in (3,4)
-    compact=binding.get("graph_prompt_version") in (2,3,4)
-    plan_role=graph_assertions.PLAN_ROLE if corrected else graph_context.PLAN_ROLE if expanded else runtime_graph.COMPACT_PLAN_ROLE if compact else "verify-plan"
-    review_role=graph_assertions.REVIEW_ROLE if corrected else graph_context.REVIEW_ROLE if expanded else runtime_graph.COMPACT_REVIEW_ROLE if compact else "verify-review"
+    properties=binding.get("graph_prompt_version")==5
+    corrected=binding.get("graph_prompt_version") in (4,5)
+    expanded=binding.get("graph_prompt_version") in (3,4,5)
+    compact=binding.get("graph_prompt_version") in (2,3,4,5)
+    plan_role=graph_properties.PLAN_ROLE if properties else graph_assertions.PLAN_ROLE if corrected else graph_context.PLAN_ROLE if expanded else runtime_graph.COMPACT_PLAN_ROLE if compact else "verify-plan"
+    review_role=graph_properties.REVIEW_ROLE if properties else graph_assertions.REVIEW_ROLE if corrected else graph_context.REVIEW_ROLE if expanded else runtime_graph.COMPACT_REVIEW_ROLE if compact else "verify-review"
     evidence_pin=None;prompt_bytes=0;review_bytes=0;full_prompt_bytes=0
-    type_pin=None;type_files=0
+    type_pin=None;type_files=0;property_pin=None
     ctx.guard.check()
     for d in (parent,parent/decomposition_v3.DIRECTORY,directory.parent,directory):private_dir(d)
     def current():
@@ -948,7 +949,7 @@ def run_graph_verification(ctx,api,choice):
         if "prior_graph_sha256" in binding:require(graph_pin==binding["prior_graph_sha256"],"timeout graph changed")
         current();require(ctx.source.ref("main")==ctx.head,"graph head changed")
         seal(directory/"binding.json",binding);frozen(directory/"runtime-graph.json",raw)
-        harness=(HERE/("autonomous_test_graph_assertions.mjs" if corrected else "autonomous_test_graph.mjs")).read_bytes();frozen(directory/"test.mjs",harness)
+        harness=(HERE/("autonomous_test_graph_properties.mjs" if properties else "autonomous_test_graph_assertions.mjs" if corrected else "autonomous_test_graph.mjs")).read_bytes();frozen(directory/"test.mjs",harness)
         def execute(test_bytes):
             require(read(directory/"runtime-graph.json")==raw,"graph bytes changed")
             runtime_graph.validate_graph(load(directory/"runtime-graph.json"),ctx.head,binding["path"],ctx.inventory)
@@ -979,7 +980,14 @@ def run_graph_verification(ctx,api,choice):
             require(digest(prior_raw)==binding["prior_expanded_response_sha256"],"rejected response changed")
             prior=object_response(prior_raw)
             require(graph_assertions.validation_failure(prior)==binding["validation_feedback"],"validation feedback changed")
-        prompt=(graph_assertions.plan_prompt(requirement,binding["candidate"],receipt["surface"],view,prior,binding["validation_feedback"]) if corrected else
+        if properties:
+            grouped=directory.parent.parent/qualification.GRAPH_ASSERTION_DIRECTORY/binding["proposal_id"]
+            grouped_raw=read(grouped/(graph_assertions.PLAN_ROLE+".response.json"))
+            require(digest(grouped_raw)==binding["prior_grouped_response_sha256"],"grouped deferral changed")
+            grouped_reply=object_response(grouped_raw)
+            require(graph_properties.oracle_deferral(grouped_reply)==binding["oracle_deferral"],"oracle deferral changed")
+        prompt=(graph_properties.plan_prompt(requirement,binding["candidate"],receipt["surface"],view,grouped_reply) if properties else
+                graph_assertions.plan_prompt(requirement,binding["candidate"],receipt["surface"],view,prior,binding["validation_feedback"]) if corrected else
                 graph_context.plan_prompt(requirement,binding["candidate"],receipt["surface"],view) if expanded else
                 runtime_graph.verification_prompt(graph,requirement,binding["candidate"],receipt["surface"],compact=compact))
         prompt_bytes=len(prompt.encode())
@@ -987,7 +995,9 @@ def run_graph_verification(ctx,api,choice):
         reply=ctx.model.ask(directory,plan_role,prompt)
         if set(reply)=={"unsupported"} and type(reply["unsupported"]) is str and 0<len(reply["unsupported"])<=1000:
             raise TestPlanDeferred("test engineer deferred: "+reply["unsupported"])
-        spec=graph_assertions.validate_grouped_spec(reply,receipt["surface"]) if corrected else (runtime_graph.validate_compact_spec if compact else runtime_graph.validate_spec)(reply)
+        spec=graph_properties.materialize(reply,receipt["surface"]) if properties else graph_assertions.validate_grouped_spec(reply,receipt["surface"]) if corrected else (runtime_graph.validate_compact_spec if compact else runtime_graph.validate_spec)(reply)
+        if properties:
+            plan_raw=encode(reply).encode();frozen(directory/"property-plan.json",plan_raw);property_pin=digest(plan_raw)
         if expanded:require(read(directory/"type-only-evidence.json")==source_bytes_only and
                             read(directory/"model-evidence.json")==evidence,"expanded model evidence changed")
         require(not qualification.protected_text(spec["requirement"]),"graph verification test scope")
@@ -996,7 +1006,8 @@ def run_graph_verification(ctx,api,choice):
         require(observed["surface"]==receipt["surface"],"runtime graph export surface changed")
         seal(directory/"baseline-result.json",observed)
         current()
-        review=(graph_assertions.review_prompt(requirement,binding["candidate"],spec,observed,view) if corrected else
+        review=(graph_properties.review_prompt(requirement,binding["candidate"],reply,spec,observed,view) if properties else
+                graph_assertions.review_prompt(requirement,binding["candidate"],spec,observed,view) if corrected else
                 graph_context.review_prompt(requirement,binding["candidate"],spec,observed,view) if expanded else
                 runtime_graph.review_prompt(graph,requirement,binding["candidate"],spec,observed,compact=compact))
         review_bytes=len(review.encode())
@@ -1014,6 +1025,11 @@ def run_graph_verification(ctx,api,choice):
                                  model_full_plan_prompt_bytes=full_prompt_bytes,model_review_prompt_bytes=review_bytes)
         if expanded:report.update(type_only_evidence_sha256=type_pin,type_only_evidence_files=type_files)
         if corrected:report.update(assertion_contract="grouped-projections-v1",validation_feedback=binding["validation_feedback"])
+        if properties:
+            require(read(directory/"property-plan.json")==plan_raw and graph_properties.materialize(reply,receipt["surface"])==spec,
+                    "property oracle plan changed")
+            report.update(assertion_contract="properties-v1",property_plan_sha256=property_pin,partial_verification=True,
+                          oracle_deferral=binding["oracle_deferral"])
         seal(directory/"verification.json",report);pin=digest(read(directory/"verification.json"))
         count=len(spec["cases"]);passed=sum(observed["checks"].values())
         state="proposal_behavior_checks_passed" if passed==count else "proposal_behavior_mismatch"
@@ -1037,6 +1053,9 @@ def run_graph_verification(ctx,api,choice):
                               type_only_evidence_files=type_files)
     if corrected:result.update(assertion_contract="grouped-projections-v1",validation_feedback=binding["validation_feedback"],
                                prior_expanded_response_sha256=binding["prior_expanded_response_sha256"])
+    if properties:result.update(assertion_contract="properties-v1",property_plan_sha256=property_pin,
+                                partial_verification=True,oracle_deferral=binding["oracle_deferral"],
+                                prior_grouped_response_sha256=binding["prior_grouped_response_sha256"])
     seal(directory/"summary.json",result);print(encode(result),flush=True)
     return result
 
