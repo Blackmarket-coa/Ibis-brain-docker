@@ -31,21 +31,9 @@ umask 022
 cd /ibis-native-vendor
 cp /ibis-build/package.json /ibis-build/pnpm-lock.yaml /ibis-build/pnpm-workspace.yaml .
 mkdir -p "$HOME" /tmp/ibis-pnpm
-npm install --prefix /tmp/ibis-pnpm --ignore-scripts --no-audit --no-fund --save-exact --registry=https://registry.npmjs.org/ pnpm@11.28.8
-node - <<'MANAGER'
-const fs = require("fs");
-const pkg = JSON.parse(fs.readFileSync("/tmp/ibis-pnpm/node_modules/pnpm/package.json","utf8"));
-const lock = JSON.parse(fs.readFileSync("/tmp/ibis-pnpm/package-lock.json","utf8"));
-const entry = lock.packages["node_modules/pnpm"];
-if (pkg.version !== "11.28.8" || entry.version !== pkg.version ||
-    !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(entry.integrity) ||
-    entry.resolved !== "https://registry.npmjs.org/pnpm/-/pnpm-11.28.8.tgz") throw Error("pnpm artifact identity");
-fs.writeFileSync("manager.json",JSON.stringify({version:pkg.version,integrity:entry.integrity}));
-MANAGER
-node /tmp/ibis-pnpm/node_modules/pnpm/bin/pnpm.cjs install --frozen-lockfile --ignore-scripts --store-dir /tmp/ibis-pnpm-store --config.manage-package-manager-versions=false --registry=https://registry.npmjs.org/
-cmp package.json /ibis-build/package.json
-cmp pnpm-lock.yaml /ibis-build/pnpm-lock.yaml
-cmp pnpm-workspace.yaml /ibis-build/pnpm-workspace.yaml
+node /ibis-build/bootstrap_native_pnpm.mjs
+node /tmp/ibis-pnpm/package/bin/pnpm.mjs install --frozen-lockfile --ignore-scripts --store-dir /tmp/ibis-pnpm-store --config.manage-package-manager-versions=false --registry=https://registry.npmjs.org/
+node --input-type=module -e 'import fs from "node:fs"; for (const name of ["package.json","pnpm-lock.yaml","pnpm-workspace.yaml"]) { if (!fs.readFileSync(name).equals(fs.readFileSync("/ibis-build/"+name))) throw Error("Frozen input changed: "+name); }'
 rm -rf /tmp/ibis-pnpm /tmp/ibis-pnpm-store /tmp/ibis-npm-cache "$HOME"
 '''
 GIB=2**30
@@ -86,8 +74,9 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
     free_floor(base,docker_root,MIN_START)
     guard.check()
     inputs=root/"build-inputs";private_dir(inputs)
+    bootstrap=(HERE/"bootstrap_native_pnpm.mjs").read_bytes()
     for name,data in (("package.json",manifest),("pnpm-lock.yaml",lock),("pnpm-workspace.yaml",workspace),
-                      ("install.sh",INSTALL.encode())):
+                      ("install.sh",INSTALL.encode()),("bootstrap_native_pnpm.mjs",bootstrap)):
         frozen(inputs/name,data)
         # Private parent protects host contents; the capability-dropped
         # container root needs read-only access to these public build inputs.
@@ -100,7 +89,7 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
     require(len(info)==1 and info[0]["Id"]==IMAGE and not info[0]["Config"].get("Volumes"),"unsafe base image")
     seal(root/"build-intent.json",{"base_image":IMAGE,"head":head,"source_blobs":nr.pins(inventory),
         "manifest_sha256":digest(manifest),"lock_sha256":digest(lock),"workspace_sha256":digest(workspace),
-        "installer_sha256":digest(INSTALL.encode())})
+        "installer_sha256":digest(INSTALL.encode()),"bootstrap_sha256":digest(bootstrap)})
     cid=None;image=None;accepted=False
     try:
         args=["docker","create","--pull=never","--network","bridge","--no-healthcheck","--restart","no",

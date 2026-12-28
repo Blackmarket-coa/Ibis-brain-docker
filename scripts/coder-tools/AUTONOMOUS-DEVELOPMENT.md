@@ -642,7 +642,7 @@ Reject unsupported non-integrity lock resolutions and package-manager drift.
 Install with exact pnpm 11.28.8 and --frozen-lockfile --ignore-scripts in a
 distinct disposable, cap-dropped networked build container. Registry access
 is owner-invoked provisioning only; no model or live service mounts or host
-package installs. Record the resolved pnpm integrity from its npm lockfile
+package installs. Record the resolved pnpm integrity from authenticated registry metadata
 and verify its version. No claim of an independently pre-pinned pnpm tarball.
 Require storage headroom above the existing 48 GiB floor, bound time/log/
 resource/overlay size, check production container inventory, clean only the
@@ -662,3 +662,26 @@ or graph harnesses. No automatic image build, image pull, enrollment change,
 queue admission, GitHub write or deployment. A source dependency blob change
 requires a new owner-qualified image. Before widening scope, observe real
 original repository test results.
+
+### BF: Node-only exact package-manager bootstrap
+
+The first owner provisioning attempt reached the disposable container but
+failed before dependency installation: the pinned runtime contains Node, not
+npm. Keep the base image pin and frozen dependency selection. The explicit
+owner-only installer now downloads the exact pnpm 11.28.8 bundle with Node's
+built-in HTTPS client from the npm registry, checks release identity and
+SHA-512 against authenticated release metadata before decompression, rejects
+redirects, and bounds response, extraction, and execution time. Extract only
+regular files and directories under a fresh package directory with checksum,
+path, size, duplicate-member and link rejection. Verify the bundle's name,
+version, fixed entrypoint and self-contained dependency contract. Execute its
+fixed Node entrypoint with the existing frozen lock and disabled scripts;
+verify inputs byte-for-byte using Node. Record the bootstrap source hash in
+the build intent and the exact manager version/integrity in the receipt.
+
+The integrity is registry-supplied, not an independently pre-pinned digest.
+No host npm/Corepack installation, base image change, unpinned package
+manager fallback, autonomous provisioning, production access, or weakened
+enrollment checks. Local archive regressions do not establish that the exact
+release was downloaded or that Fedora's native runner was provisioned; the
+owner must still qualify the real candidate and actual smoke test.
