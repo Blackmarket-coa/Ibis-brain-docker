@@ -622,3 +622,43 @@ v1 outcomes are not revived. The original image, harness, scope and review
 boundaries remain unchanged. Record dependency input digest and exact
 versions in separate runtime summaries; a native runtime still has to be
 probed on the server.
+
+### BF: owner-provisioned immutable native Vitest image
+
+The approved existing image contains Node 22.23.5 and the pinned TypeScript
+5.9.3 parser, but no Vitest, and only an unrelated Vite 6.4.5 store package.
+Native original tests require Vitest 3.2.7 and Vite 5.4.21 at the observed FBM
+head. Keep all existing worker test image pins unchanged. Do not auto-install
+dependencies from the autonomous worker or use production dependency disks.
+
+An explicit non-root IBIS operator can run provision_native_vitest.py
+--owner-build while the timer is paused and the worker lease is free. Retrieve
+the exact current three dependency blobs via the approved source cache; create
+a minimal manifest retaining only the eight allowlisted direct packages and
+the locked @types/node peer. Preserve the exact selected importer records and
+all original package resolutions/snapshots; emit only the independently
+matched workspace override map, not repository scripts/config/build hooks.
+Reject unsupported non-integrity lock resolutions and package-manager drift.
+Install with exact pnpm 11.28.8 and --frozen-lockfile --ignore-scripts in a
+distinct disposable, cap-dropped networked build container. Registry access
+is owner-invoked provisioning only; no model or live service mounts or host
+package installs. Record the resolved pnpm integrity from its npm lockfile
+and verify its version. No claim of an independently pre-pinned pnpm tarball.
+Require storage headroom above the existing 48 GiB floor, bound time/log/
+resource/overlay size, check production container inventory, clean only the
+new container and unapproved candidate image. No global Docker pruning.
+After install, verify projected source files remain byte-identical and commit
+only this disposable container to a new immutable local test image.
+
+Run two independent networkless checks in that exact image: all eight
+qualified direct versions and a real synthetic TypeScript Vitest smoke
+test executing the actual runner. The smoke test is provisioning evidence,
+not a repository repair. On success generate the image-bound candidate
+receipt; the owner must explicitly install it as root-owned
+/etc/ibis-native-vitest.json. The worker rejects writable, symlinked,
+non-root-owned, stale source-blob or mismatched-harness enrollments. Use the
+new image only in the original test-file lane, never in the existing repair
+or graph harnesses. No automatic image build, image pull, enrollment change,
+queue admission, GitHub write or deployment. A source dependency blob change
+requires a new owner-qualified image. Before widening scope, observe real
+original repository test results.

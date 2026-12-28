@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite
+from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1070,7 +1070,9 @@ def run_decomposition(ctx, api, choice):
 def run_original_suite(ctx,state):
     """Read-only native Vitest observation; never create an admission or repair."""
     harness=(HERE/"autonomous_original_vitest.mjs").read_bytes()
-    identity=ctx.head+"-"+digest(harness)[:16]+"-"+IMAGE[7:23]
+    image=getattr(ctx,"original_suite_image",IMAGE)
+    runner=getattr(ctx,"original_suite_test",ctx.graph_test)
+    identity=ctx.head+"-"+digest(harness)[:16]+"-"+image[7:23]
     prior=state/original_suite.PRIOR_DIRECTORY/identity
     prior_pin=None
     if prior.exists():
@@ -1083,7 +1085,7 @@ def run_original_suite(ctx,state):
         summary=load(old/"summary.json")
         if any(summary.get(k)!=v for k,v in {
                 "state":"original_suite_runtime_deferred","reason":original_suite.PRIOR_OVERRIDE_DEFERRAL,
-                "base_commit":ctx.head,"image":IMAGE,"harness_sha256":digest(harness),
+                "base_commit":ctx.head,"image":image,"harness_sha256":digest(harness),
                 "original_suite_checks":0,"original_suite_checks_passed":0,
                 "original_suite_runtime_ready":False,"verified_repairs":0,
                 "github_writes":False,"production_modified":False,"deployment_authorized":False}.items()):
@@ -1109,7 +1111,7 @@ def run_original_suite(ctx,state):
     def result(directory,started,status,reason,receipt=None,entry=None,test=None):
         cases=receipt["cases"] if receipt else []
         data={"stage":"BF","state":status,"reason":reason[:400],"base_commit":ctx.head,
-              "path":entry,"test_path":test,"image":IMAGE,"harness_sha256":digest(harness),
+              "path":entry,"test_path":test,"image":image,"harness_sha256":digest(harness),
               "original_suite":True,"original_suite_preflight_version":2,
               "prior_preexecution_deferral_sha256":prior_pin,
               "direct_dependency_versions":versions,"dependency_inputs_sha256":dependency_pin,
@@ -1130,8 +1132,8 @@ def run_original_suite(ctx,state):
         frozen(directory/"request-pack.json",raw)
         # Intent is durable before container creation. Never replay an
         # uncertain native suite or probe, even on a worker interruption.
-        seal(directory/"execution-intent.json",{"sha256":digest(raw),"harness_sha256":digest(harness),"image":IMAGE})
-        observed=original_suite.validate_receipt(ctx.graph_test(directory,harness,{"A":raw}),raw,pack)
+        seal(directory/"execution-intent.json",{"sha256":digest(raw),"harness_sha256":digest(harness),"image":image})
+        observed=original_suite.validate_receipt(runner(directory,harness,{"A":raw}),raw,pack)
         current()
         require(read(directory/"request-pack.json")==raw and read(directory/"test.mjs")==harness,
                 "original suite inputs changed")
@@ -1565,6 +1567,22 @@ def main():
         ctx=SimpleNamespace(owner=owner,scope=scope,source=source,head=head,inventory=inventory,
                             guard=guard,model=model,harness=harness,test=test,source_cache={},dependency_reader=dependency_reader,
                             graph_test=dependency_reader)
+        native_harness=(HERE/"autonomous_original_vitest.mjs").read_bytes()
+        try:
+            native_image=native_runtime.approved_image(inventory,IMAGE,native_harness)
+        except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
+            print(encode({"stage":"BF","state":"original_suite_enrollment_deferred",
+                          "reason":type(exc).__name__+": "+str(exc)[:200],"verified_repairs":0,
+                          "github_writes":False,"production_modified":False,"deployment_authorized":False}),flush=True)
+            native_image=None
+        if native_image is not None:
+            # Freeze selection for this cycle; never expand other test lanes.
+            ctx.original_suite_image=native_image
+            def original_check(root,selected,snapshot):
+                require(selected==native_harness,"native harness changed")
+                require(native_runtime.approved_image(inventory,IMAGE,selected)==native_image,"native image approval changed")
+                return NodeImageChecks(root,native_image,digest(selected))(snapshot)
+            ctx.original_suite_test=original_check
         rows=queue_rows(owner.database);selected=[];triaged=0;resolved={}
         # New evidence namespace, not a reset. An old admission must be
         # reconciled with its original immutable harness, never rebound here.

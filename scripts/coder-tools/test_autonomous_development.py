@@ -3109,3 +3109,84 @@ console.log(JSON.stringify({pass:parseReport(report,p,0),fail:parseReport(mismat
                 else:
                     self.assertIsNone(result)
                     ctx.graph_test.assert_not_called()
+
+
+class NativeRuntimeTests(unittest.TestCase):
+    def fixture(self):
+        from development_agent import native_runtime as nr
+        versions={"vitest":"3.2.7","vite":"5.4.21","react":"18.3.1","react-dom":"18.3.1",
+                  "date-fns":"3.6.0","lodash":"4.18.1","zod":"4.6.6","@tanstack/react-query":"5.64.2"}
+        dependencies={k:v for k,v in versions.items() if k not in ("vite","vitest")}
+        dependencies["lodash"]="^4.18.0";dependencies["unselected"]="1.0.0"
+        dev={"vite":"^5.4.14","vitest":"^3.2.6","@types/node":"^20.11.15"}
+        manifest={"packageManager":"pnpm@11.28.8","scripts":{"postinstall":"must not be copied"},
+                  "dependencies":dependencies,"devDependencies":dev}
+        workspace=b'overrides:\n  lodash: ">=4.18.0"\nallowBuilds:\n  esbuild: true\n'
+        lines=["lockfileVersion: '9.0'","","overrides:","  lodash: '>=4.18.0'","","importers:","","  .:"]
+        for section,items in (("dependencies",dependencies),("devDependencies",dev)):
+            lines.append("    "+section+":")
+            for name,spec in items.items():
+                resolved=versions.get(name,{"@types/node":"20.19.25","unselected":"1.0.0"}.get(name))
+                lines.extend(["      "+("'"+name+"'" if name.startswith("@") else name)+":",
+                              "        specifier: "+("' >=4.18.0'".replace(" ","") if name=="lodash" else spec),
+                              "        version: "+resolved])
+        lines += ["","packages:","","  lodash@4.18.1:","    resolution: {integrity: sha512-AAAA=}","","snapshots:","","  lodash@4.18.1: {}",""]
+        raw={"package.json":encode(manifest).encode(),"pnpm-lock.yaml":"\n".join(lines).encode(),"pnpm-workspace.yaml":workspace}
+        inventory={"vendor-panel/"+name:{"path":"vendor-panel/"+name,"type":"blob","mode":"100644","sha":blob_sha(b),"size":len(b)}
+                   for name,b in raw.items()}
+        return nr,raw,versions,inventory
+
+    def test_native_projection_preserves_pinned_lock_resolution(self):
+        nr,raw,versions,inventory=self.fixture()
+        m,l,w,v=nr.projection(*(raw[k] for k in nr.SOURCE_FILES))
+        self.assertEqual(v,versions)
+        self.assertNotIn("scripts",json.loads(m))
+        self.assertNotIn("unselected",json.loads(m)["dependencies"])
+        self.assertNotIn(b"      unselected:",l)
+        self.assertNotIn(b"allowBuilds",w)
+        self.assertEqual(l.split(b"\npackages:\n")[1],raw["pnpm-lock.yaml"].split(b"\npackages:\n")[1])
+        with self.assertRaises(ValueError):
+            nr.projection(raw["package.json"],raw["pnpm-lock.yaml"].replace(b"integrity: sha512-AAAA=",b"tarball: https://example.com/x"),raw["pnpm-workspace.yaml"])
+        with self.assertRaises(ValueError):
+            nr.projection(raw["package.json"].replace(b"11.28.8",b"11.25.0"),raw["pnpm-lock.yaml"],raw["pnpm-workspace.yaml"])
+
+    def test_native_enrollment_requires_bound_actual_probe_and_smoke(self):
+        nr,raw,versions,inventory=self.fixture();harness=b"test harness";head="a"*40
+        base="sha256:"+"b"*64;image="sha256:"+"c"*64
+        probe={"mode":"probe","versions":versions};smoke=nr.smoke_pack(head,versions)
+        record={"schema":1,"head":head,"base_image":base,"image":image,
+                "source_blobs":nr.pins(inventory),"harness_sha256":digest(harness),
+                "projected_manifest_sha256":"d"*64,"projected_lock_sha256":"e"*64,"workspace_sha256":"f"*64,
+                "versions":versions,"package_manager":{"version":"11.28.8","integrity":"sha512-AAAA="},
+                "probe":{"hashes":{"A":digest(encode(probe).encode())},"state":"runtime_ready","reason":"fixture","versions":versions,"cases":[]},
+                "smoke":{"hashes":{"A":digest(encode(smoke).encode())},"state":"suite_passed","reason":"fixture","versions":versions,"cases":[{"id":"0"*64,"passed":True}]}}
+        self.assertEqual(nr.validate_record(record,inventory,base,harness),image)
+        for invalid in ({**record,"image":base},{**record,"harness_sha256":"0"*64},
+                        {**record,"smoke":{**record["smoke"],"state":"suite_mismatch"}},
+                        {**record,"source_blobs":{**record["source_blobs"],"package.json":"0"*40}}):
+            with self.assertRaises(ValueError):nr.validate_record(invalid,inventory,base,harness)
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"pin.json";p.write_text(encode(record))
+            p.chmod(0o666)
+            with self.assertRaises(ValueError):nr.approved_image(inventory,base,harness,p)
+
+    def test_dedicated_image_lane_does_not_change_legacy_runner(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite,IMAGE
+        suite,path,test,raw,inv,blobs=OriginalSuiteTests().fixtures()
+        image="sha256:"+"c"*64
+        def runner(directory,harness,snapshot):
+            pack=json.loads(snapshot["A"])
+            return {"hashes":{"A":digest(snapshot["A"])},"state":"runtime_ready","reason":"fixture",
+                    "versions":pack["versions"],"cases":[]}
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),
+                source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),graph_test=Mock(),
+                original_suite_image=image,original_suite_test=Mock(side_effect=runner))
+            result=run_original_suite(ctx,Path(tmp))
+            self.assertEqual(result["image"],image)
+            self.assertNotEqual(result["image"],IMAGE)
+            self.assertEqual(result["state"],"original_suite_runtime_ready")
+            ctx.graph_test.assert_not_called()
+            ctx.original_suite_test.assert_called_once()
