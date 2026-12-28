@@ -772,6 +772,113 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(owner.view(signal["request"])["tasks"]["A"]["attempts"],i)
                 self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
 
+    def test_repository_controls_preserve_authored_behavior_in_owner_handoff(self):
+        import subprocess
+        from development_agent import repository_controls as rc
+        from development_agent.fedora import load
+        import sqlite3
+        from types import SimpleNamespace
+        from development_agent.owner import OwnerDevelopment
+        from development_agent.discovery import ACCEPTANCE
+        from development_agent.fedora import seal
+        from followups import create_followup
+        from run_autonomous_development import prepare, handoff
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=root/"owner.sqlite";policy=root/"policy.json";plans=root/"plans";plans.mkdir()
+            parent={"id":"p","request":"approved-parent","source":"repo","digest":"a"*64}
+            with sqlite3.connect(db) as conn:
+                conn.execute("CREATE TABLE tasks(id TEXT PRIMARY KEY,request TEXT UNIQUE,instruction TEXT,acceptance TEXT,source TEXT,digest TEXT,status TEXT)")
+                conn.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?)",(parent["id"],parent["request"],"parent","parent",parent["source"],parent["digest"],"completed"))
+            policy.write_text(encode({"p":{"source":"repo","digest":"a"*64}}))
+            scope={"repository":REPO,"parent_request":"approved-parent","parent_scope_sha256":digest(encode(parent).encode()),
+                   "containers":[],"units":[]}
+            owner=OwnerDevelopment(db,policy,plans)
+            for i,fn in [(2,"amount")]:
+                signal=finding(REPO,"issue",i,f"Investigate open GitHub issue {REPO}#{i}.","normal",{"number":i})
+                create_followup(db,policy,request=signal["request"],parent_request="approved-parent",
+                                 instruction=signal["instruction"],acceptance=ACCEPTANCE,start_paused=True)
+                job=root/f"job{i}";job.mkdir()
+                path=f"backend/src/utils/{fn}.ts"
+                raw=f"export function {fn}(x: number) {{ return x; }}\n".encode()
+                expected=raw.replace(b"return x;",b"return Math.abs(x);")
+                spec=AutonomousTests().spec()
+                for case in spec["cases"]:case["export"]=fn
+                inv={path:{"path":path,"size":len(raw),"sha":blob_sha(raw),"type":"blob","mode":"100644"}}
+                testpath="backend/src/utils/__tests__/amount.test.ts"
+                test_raw=b'import {amount} from "../amount"; it("preserve seven",()=>{expect(amount(7)).toBe(7)}); it("negative contract",()=>{expect(amount(-3)).toBe(3)})'
+                inv[testpath]={"path":testpath,"size":len(test_raw),"sha":blob_sha(test_raw),"type":"blob","mode":"100644"}
+                prompts=[]
+                class Source:
+                    def ref(self,branch):return "b"*40
+                    def blob(self,sha):return test_raw if sha==blob_sha(test_raw) else raw
+                class Model:
+                    def ask(self,d,role,prompt):
+                        prompts.append((role,prompt))
+                        values={"select":{"path":path,"reason":"fixture"},
+                                "test-plan":spec,"test-review":{"approve":True,"reason":"fixture"},
+                                "author":{"edits":[{"old":"return x;","new":"return Math.abs(x);"}]},
+                                "review":{"approve":True,"reason":"fixture"}}
+                        v=values[role]
+                        if i==2 and role=="author" and d.name=="attempt-1":
+                            v={"edits":[{"old":"return x;","new":"return x===7 ? 0 : Math.abs(x);"}]}
+                        seal(d/(role+".response.json"),{"choices":[{"finish_reason":"stop","message":{"content":encode(v)}}]})
+                        return v
+                def check(d,candidate,tests,sp):
+                    # Actual trusted JS runner on this synthetic compiled module.
+                    compiled=candidate.decode().replace("export function amount(x: number)","exports.amount = function(x)")
+                    code="import {runCompiled} from './autonomous_test_clock.mjs';const s=JSON.parse(process.argv[1]);console.log(JSON.stringify(runCompiled(s.code,[],s.spec)));"
+                    out=subprocess.check_output(["node","--input-type=module","-e",code,json.dumps({"code":compiled,"spec":json.loads(tests)})],cwd=Path(__file__).parent,timeout=20)
+                    return {**json.loads(out),"hashes":{"A":digest(candidate),"B":digest(tests)}}
+                ctx=SimpleNamespace(owner=owner,scope=scope,source=Source(),head="b"*40,inventory=inv,
+                    guard=SimpleNamespace(check=lambda:None),model=Model(),harness=b"fixture harness",test=check)
+                plan=prepare(ctx,job,signal,"Correct "+fn+" for negative input",inv)
+                self.assertIn("repository_controls_sha256",plan)
+                self.assertIn("Repository-authored literal checks replayed",next(p for r,p in prompts if r=="test-plan"))
+                control=load(job/rc.DIRECTORY/"baseline-result.json")
+                self.assertEqual(control["checks"],{"repo_1":True,"repo_2":False})
+                self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
+                self.assertTrue(all(load(job/"attempt-1/test-result.json")["checks"].values()))
+                self.assertIn("repository-authored preservation regression",load(job/"attempt-1/grade.json")["reason"])
+                self.assertFalse((job/"attempt-1/review.response.json").exists())
+                self.assertTrue(all(load(job/"attempt-2"/rc.DIRECTORY/"candidate-result.json")["checks"].values()))
+                self.assertEqual(owner.review_artifact(signal["request"],path),expected)
+                self.assertEqual(owner.view(signal["request"])["tasks"]["A"]["attempts"],i)
+                self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
+                # A previously admitted positive grade cannot be rebound to a
+                # modified test source or a changed control receipt.
+                (job/"contract-test-0.txt").write_bytes(test_raw+b"// changed")
+                with self.assertRaises((ValueError,RuntimeError)):
+                    handoff(ctx,job,signal,plan)
+
+
+class RepositoryControlScopeTests(unittest.TestCase):
+    def test_skip_runtime_dependencies_ambient_and_ambiguity(self):
+        from development_agent import repository_controls as rc
+        p="backend/src/utils/a.ts"
+        good=b"export const a = (x:number) => x+1"
+        def inv(raw):
+            return {p:{"path":p,"type":"blob","mode":"100644","size":len(raw),"sha":blob_sha(raw)}}
+        self.assertTrue(rc.supported(p,good,inv(good)))
+        for bad in (b"import {x} from './x'; export const a=()=>x()",
+                    b"export const a=()=>Date.now()",b"export const a=()=>Math.random()"):
+            self.assertFalse(rc.supported(p,bad,inv(bad)))
+        self.assertFalse(rc.supported(p,good,{**inv(good),p[:-3]+".js":{}}))
+
+    def test_candidate_must_keep_every_originally_passing_control(self):
+        from development_agent import repository_controls as rc
+        spec={"requirement":"existing tests","cases":[
+            {"id":"a","kind":"preserve","export":"f","args":[1],"expected":{"return":1}},
+            {"id":"b","kind":"preserve","export":"f","args":[2],"expected":{"return":2}}]}
+        raw=b"candidate";tests=encode(spec).encode()
+        base={"checks":{"a":True,"b":False}}
+        controls=(spec,tests,base,[])
+        def receipt(a,b,surface=None):
+            return {"hashes":{"A":digest(raw),"B":digest(tests)},"surface":surface or ["f"],"checks":{"a":a,"b":b}}
+        self.assertTrue(rc.candidate_receipt(controls,receipt(True,False),raw)[1])
+        self.assertFalse(rc.candidate_receipt(controls,receipt(False,True),raw)[1])
+        with self.assertRaises((ValueError,RuntimeError)):
+            rc.candidate_receipt(controls,receipt(True,True,["f","import:./x"]),raw)
+
 
 class NavigationTests(unittest.TestCase):
     def test_operator_and_cross_repo_triage(self):
