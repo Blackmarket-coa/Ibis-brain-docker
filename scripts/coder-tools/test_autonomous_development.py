@@ -2923,3 +2923,105 @@ it("sorts object keys",()=>{expect(canonical({b:1,a:2})).toBe('{"a":2,"b":1}')})
             data={"modules":{entry:{"code":implementation,"imports":{}}},"entry":entry,"spec":spec}
             out=subprocess.check_output(["node","--input-type=module","-e",code,rr.wire(data).decode()],cwd=Path(__file__).parent,timeout=20)
             self.assertEqual(json.loads(out)["checks"],{"repo_1":passed})
+
+
+class OriginalSuiteTests(unittest.TestCase):
+    def fixtures(self):
+        from development_agent import original_suite as suite
+        path="vendor-panel/src/utils/amount.ts"
+        test="vendor-panel/src/utils/amount.test.ts"
+        raw={path:b"export const amount = (x:number) => Math.abs(x)\n",
+             test:b'import { describe, it, expect } from "vitest"; import { amount } from "./amount"; describe("amount",()=>it("handles negative",()=>expect(amount(-2)).toBe(2)))',
+             "vendor-panel/package.json":b'{"devDependencies":{"vitest":"^3.2.0","vite":"^5.4.0"}}',
+             "vendor-panel/pnpm-lock.yaml":b"lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    devDependencies:\n      vite:\n        specifier: ^5.4.0\n        version: 5.4.21\n      vitest:\n        specifier: ^3.2.0\n        version: 3.2.7(vite@5.4.21)\n\npackages:\n"}
+        inv={p:{"path":p,"sha":blob_sha(b),"size":len(b),"type":"blob","mode":"100644"} for p,b in raw.items()}
+        blobs={blob_sha(b):b for b in raw.values()}
+        return suite,path,test,raw,inv,blobs
+
+    def test_lock_and_original_closure_exact(self):
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        fetch=lambda row:blobs[row["sha"]]
+        manifest,lock,versions=suite.inputs(inv,fetch)
+        self.assertEqual(versions,{"vite":"5.4.21","vitest":"3.2.7"})
+        self.assertEqual(suite.candidates(inv),[(path,test)])
+        pack=suite.collect("a"*40,path,test,inv,fetch,versions)
+        self.assertEqual(pack["files"][test]["source"],raw[test].decode())
+        self.assertEqual(pack["files"][test]["imports"],{"vitest":"vitest","./amount":path})
+        for bad in (lock.replace(b"^3.2.0",b"^4.0.0"),lock.replace(b"  .:",b"  other:"),
+                    lock.replace(b"3.2.7(vite@5.4.21)",b"link:../test")):
+            with self.assertRaises(ValueError):suite.locked_versions(manifest,bad)
+        with self.assertRaises(ValueError):suite.collect("a"*40,path,test,inv,lambda row:b"modified",versions)
+
+    def test_reject_unsupported_or_protected_dependency(self):
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        versions={"vite":"5.4.21","vitest":"3.2.7"}
+        for extra in (b'\nimport { readFileSync } from "node:fs"',b'\nimport { x } from "../auth"'):
+            bad=raw[path]+extra
+            new={**inv,path:{**inv[path],"sha":blob_sha(bad),"size":len(bad)}}
+            with self.assertRaises(ValueError):
+                suite.collect("a"*40,path,test,new,lambda row:bad if row["sha"]==blob_sha(bad) else blobs[row["sha"]],versions)
+
+    def test_native_report_contract(self):
+        import subprocess
+        code="""import {parseReport} from './autonomous_original_vitest.mjs';
+const p='/tmp/project/src/sample.test.ts';
+const report={success:true,testResults:[{name:p,assertionResults:[{fullName:'example',status:'passed'}]}],
+numTotalTests:1,numTotalTestSuites:1,numPassedTests:1,numFailedTests:0,numPendingTests:0};
+let rejected=0;
+for(const r of [{...report,numTotalTests:2},{...report,numPendingTests:1},{...report,success:false},
+{...report,testResults:[{name:'/tmp/other.ts',assertionResults:report.testResults[0].assertionResults}]},
+{...report,testResults:[{name:p,assertionResults:[{fullName:'example',status:'skipped'}]}]}]){
+try{parseReport(r,p,0)}catch{rejected++}}
+const mismatch={...report,success:false,numPassedTests:0,numFailedTests:1,
+testResults:[{name:p,assertionResults:[{fullName:'example',status:'failed'}]}]};
+console.log(JSON.stringify({pass:parseReport(report,p,0),fail:parseReport(mismatch,p,1),rejected}));"""
+        output=json.loads(subprocess.check_output(["node","--input-type=module","-e",code],cwd=Path(__file__).parent,timeout=20))
+        self.assertEqual(output["rejected"],5)
+        self.assertEqual(output["pass"],[{"id":digest(b"example"),"passed":True}])
+        self.assertEqual(output["fail"],[{"id":digest(b"example"),"passed":False}])
+
+    def test_probe_and_selected_suite_orchestration(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        for available in (True,False):
+            with tempfile.TemporaryDirectory() as tmp:
+                calls=[]
+                def runner(directory,harness,snapshot):
+                    pack=json.loads(snapshot["A"]);calls.append(pack["mode"])
+                    self.assertEqual((directory/"test.mjs").read_bytes(),harness)
+                    self.assertTrue((directory/"execution-intent.json").is_file())
+                    return {"hashes":{"A":digest(snapshot["A"])},
+                            "state":("runtime_ready" if available else "deferred") if pack["mode"]=="probe" else "suite_passed",
+                            "reason":"synthetic receipt fixture",
+                            "versions":pack["versions"] if available else {},
+                            "cases":[] if pack["mode"]=="probe" else [{"id":"b"*64,"passed":True}]}
+                ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda branch:"a"*40),graph_test=runner)
+                root=Path(tmp)
+                first=run_original_suite(ctx,root)
+                self.assertEqual(first["state"],"original_suite_runtime_ready" if available else "original_suite_runtime_deferred")
+                second=run_original_suite(ctx,root)
+                if available:
+                    self.assertEqual(second["state"],"original_suite_passed")
+                    self.assertEqual(second["original_suite_checks_passed"],1)
+                    self.assertEqual(second["verified_repairs"],0)
+                    self.assertFalse(second["github_writes"])
+                else:self.assertIsNone(second)
+                self.assertIsNone(run_original_suite(ctx,root))
+                self.assertEqual(calls,["probe","suite"] if available else ["probe"])
+
+    def test_interrupted_probe_never_reexecuted(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            # Simulate process loss after durable intent but before receipt.
+            ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda branch:"a"*40),graph_test=Mock(side_effect=KeyboardInterrupt))
+            with self.assertRaises(KeyboardInterrupt):run_original_suite(ctx,root)
+            result=run_original_suite(ctx,root)
+            self.assertIn("uncertain prior runtime probe",result["reason"])
+            self.assertEqual(ctx.graph_test.call_count,1)
+            self.assertIsNone(run_original_suite(ctx,root))

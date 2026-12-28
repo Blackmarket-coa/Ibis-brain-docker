@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls
+from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1067,6 +1067,98 @@ def run_decomposition(ctx, api, choice):
     return data
 
 
+def run_original_suite(ctx,state):
+    """Read-only native Vitest observation; never create an admission or repair."""
+    harness=(HERE/"autonomous_original_vitest.mjs").read_bytes()
+    root=state/original_suite.DIRECTORY
+    private_dir(root)
+    root=root/(ctx.head+"-"+digest(harness)[:16]+"-"+IMAGE[7:23])
+    private_dir(root)
+    probe=root/"runtime"
+    private_dir(probe)
+
+    def fetch(inv):
+        ctx.guard.check()
+        return ctx.source.blob(inv["sha"])
+
+    def current():
+        ctx.guard.check()
+        require(ctx.source.ref("main")==ctx.head,"original suite head changed")
+
+    def result(directory,started,status,reason,receipt=None,entry=None,test=None):
+        cases=receipt["cases"] if receipt else []
+        data={"stage":"BF","state":status,"reason":reason[:400],"base_commit":ctx.head,
+              "path":entry,"test_path":test,"image":IMAGE,"harness_sha256":digest(harness),
+              "original_suite":True,"scope":"one original Vitest test file; trusted Node-only configuration; exact direct versions; not full suite",
+              "original_suite_checks":len(cases),"original_suite_checks_passed":sum(c["passed"] for c in cases),
+              "original_suite_runtime_ready":status=="original_suite_runtime_ready",
+              "repository_test_config_used":False,"full_suite":False,"model_reviewed":False,
+              "verified_repairs":0,"proposal_completed":False,"execution_authorized":False,
+              "queue_modified":False,"github_writes":False,"production_modified":False,"deployment_authorized":False,
+              "inclusive_seconds":time.monotonic()-started}
+        seal(directory/"summary.json",data);print(encode(data),flush=True)
+        return data
+
+    def execute(directory,pack):
+        raw=encode(pack).encode()
+        current()
+        frozen(directory/"test.mjs",harness)
+        frozen(directory/"request-pack.json",raw)
+        # Intent is durable before container creation. Never replay an
+        # uncertain native suite or probe, even on a worker interruption.
+        seal(directory/"execution-intent.json",{"sha256":digest(raw),"harness_sha256":digest(harness),"image":IMAGE})
+        observed=original_suite.validate_receipt(ctx.graph_test(directory,harness,{"A":raw}),raw,pack)
+        current()
+        require(read(directory/"request-pack.json")==raw and read(directory/"test.mjs")==harness,
+                "original suite inputs changed")
+        seal(directory/"receipt.json",observed)
+        return observed
+
+    if not (probe/"summary.json").exists():
+        started=time.monotonic()
+        if (probe/"execution-intent.json").exists():
+            return result(probe,started,"original_suite_runtime_deferred","uncertain prior runtime probe; never repeat")
+        try:
+            current()
+            manifest,lock,versions=original_suite.inputs(ctx.inventory,fetch)
+            frozen(probe/"manifest.json",manifest);frozen(probe/"pnpm-lock.yaml",lock)
+            pack={"mode":"probe","versions":{k:versions[k] for k in sorted(original_suite.REQUIRED)}}
+            receipt=execute(probe,pack)
+            status="original_suite_runtime_ready" if receipt["state"]=="runtime_ready" else "original_suite_runtime_deferred"
+            return result(probe,started,status,receipt["reason"],receipt)
+        except ReadThrottled:raise
+        except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError,subprocess.TimeoutExpired) as exc:
+            ctx.guard.check()
+            return result(probe,started,"original_suite_runtime_deferred",type(exc).__name__+": "+str(exc)[:300])
+    if load(probe/"summary.json")["state"]!="original_suite_runtime_ready":return None
+    manifest,lock=read(probe/"manifest.json"),read(probe/"pnpm-lock.yaml")
+    for name,raw in (("package.json",manifest),("pnpm-lock.yaml",lock)):
+        inv=ctx.inventory[original_suite.PROJECT+"/"+name]
+        require(len(raw)==inv["size"] and blob_sha(raw)==inv["sha"],"original suite saved lock identity")
+    versions=original_suite.locked_versions(manifest,lock)
+    probe_pack={"mode":"probe","versions":{k:versions[k] for k in sorted(original_suite.REQUIRED)}}
+    require(original_suite.validate_receipt(load(probe/"receipt.json"),encode(probe_pack).encode(),probe_pack)["state"]=="runtime_ready",
+            "original suite probe receipt changed")
+    suite_root=root/"suites";private_dir(suite_root)
+    for entry,test in original_suite.candidates(ctx.inventory)[:original_suite.MAX_SUITES]:
+        directory=suite_root/digest(encode([entry,test]).encode())
+        private_dir(directory)
+        if (directory/"summary.json").exists():continue
+        started=time.monotonic()
+        if (directory/"execution-intent.json").exists():
+            return result(directory,started,"original_suite_deferred","uncertain prior original suite; never repeat",entry=entry,test=test)
+        try:
+            current()
+            pack=original_suite.collect(ctx.head,entry,test,ctx.inventory,fetch,versions)
+            receipt=execute(directory,pack)
+            return result(directory,started,"original_"+receipt["state"],receipt["reason"],receipt,entry,test)
+        except ReadThrottled:raise
+        except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError,subprocess.TimeoutExpired) as exc:
+            ctx.guard.check()
+            return result(directory,started,"original_suite_deferred",type(exc).__name__+": "+str(exc)[:300],entry=entry,test=test)
+    return None
+
+
 def run_repository_replay(ctx,api,choice):
     """Execute only pinned, repository-authored, directly extractable literal checks."""
     row,parent,binding,directory=choice
@@ -1473,7 +1565,7 @@ def main():
             # source inspection regardless of the discovery backlog.
             work=selected[:1]
             audits=audit_candidates(inventory,set(rows),state,head)
-            screens=[];scouts=[];screened_out=0;decomposition_result=None;qualification_result=None;replay_result=None
+            screens=[];scouts=[];screened_out=0;decomposition_result=None;qualification_result=None;replay_result=None;native_suite_result=None
             # Resume queued and started work first. A bounded observed mismatch
             # can then outrank verification-only/planning or speculative audit.
             active_audit=any((result_root(a["request"])/"started.json").exists()
@@ -1495,10 +1587,14 @@ def main():
                     summary(root,request,"audit_screened_out","Only primitive literal exports found; current BF harness requires callable exports. No defect conclusion.",elapsed,False,excluded)
                     screened_out+=1
             read_only=not work and not active_audit and mismatch is None
+            native_suite_result=run_original_suite(ctx,state) if read_only else None
+            read_only=read_only and native_suite_result is None
             replay_choice=repository_replay.choose(ctx,rows,result_root) if read_only else None
             qualified_choice=qualification.choose(ctx,rows,result_root) if read_only and replay_choice is None else None
             choice=decomposition_v3.choose(ctx,rows,result_root) if read_only and replay_choice is None and qualified_choice is None else None
-            if replay_choice is not None:
+            if native_suite_result is not None:
+                pass
+            elif replay_choice is not None:
                 replay_result=run_repository_replay(ctx,api,replay_choice)
             elif qualified_choice is not None:
                 qualification_result=run_proposal_qualification(ctx,api,qualified_choice)
@@ -1564,6 +1660,11 @@ def main():
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "original_suite_attempts":int(native_suite_result is not None),
+            "original_suite_runtime_ready":int(native_suite_result is not None and native_suite_result["original_suite_runtime_ready"]),
+            "original_suite_checks":native_suite_result["original_suite_checks"] if native_suite_result else 0,
+            "original_suite_checks_passed":native_suite_result["original_suite_checks_passed"] if native_suite_result else 0,
+            "original_suite_mismatches":int(native_suite_result is not None and native_suite_result["state"]=="original_suite_mismatch"),
             "repository_replay_attempts":int(replay_result is not None),
             "repository_replay_checks":replay_result["behavior_checks"] if replay_result else 0,
             "repository_replay_checks_passed":replay_result["behavior_checks_passed"] if replay_result else 0,
