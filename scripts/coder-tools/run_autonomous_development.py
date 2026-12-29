@@ -1102,6 +1102,10 @@ def run_original_suite(ctx,state):
 
     def fetch(inv):
         ctx.guard.check()
+        # Small source blobs reuse the existing pinned per-cycle cache. The
+        # lockfile is larger; original_suite.exact still verifies every blob.
+        if inv["size"]<=MAX_SOURCE:
+            return source_bytes(ctx.source,inv,getattr(ctx,"source_cache",None))
         return ctx.source.blob(inv["sha"])
 
     def current():
@@ -1198,6 +1202,79 @@ def run_original_suite(ctx,state):
             ctx.guard.check()
             return result(directory,started,"original_suite_deferred",type(exc).__name__+": "+str(exc)[:300],entry=entry,test=test)
     return None
+
+
+def original_mismatch_lead(ctx,state,audits):
+    """Rank only real, current, sealed native-test mismatches as audit leads.
+
+    Never promote a deferral, all-pass suite, foreign head/image, corrupted
+    receipt or already closed/admitted audit. A lead is not a repair or a
+    license to change behavior; existing prepare/admit gates still apply.
+    """
+    image=getattr(ctx,"original_suite_image",IMAGE)
+    harness=(HERE/"autonomous_original_vitest.mjs").read_bytes()
+    harness_pin=digest(harness)
+    identity=ctx.head+"-"+harness_pin[:16]+"-"+image[7:23]
+    root=state/original_suite.DIRECTORY/identity
+    if not root.is_dir() or root.resolve()!=root:return None
+    by_path={a["evidence"]["path"]:a for a in audits}
+    mismatches=[]
+    for entry,test in original_suite.candidates(ctx.inventory)[:original_suite.MAX_SUITES]:
+        if entry not in by_path or by_path[entry]["evidence"]["blob"]!=ctx.inventory[entry]["sha"]:continue
+        directory=root/"suites"/digest(encode([entry,test]).encode())
+        if not directory.is_dir() or directory.resolve()!=directory:continue
+        if not (directory/"summary.json").is_file():continue
+        try:
+            summary=load(directory/"summary.json")
+            if summary.get("state")!="original_suite_mismatch":continue
+            require(all(summary.get(k)==v for k,v in {
+                "base_commit":ctx.head,"path":entry,"test_path":test,"image":image,
+                "harness_sha256":harness_pin,"original_suite":True,
+                "original_suite_preflight_version":2,"verified_repairs":0,
+                "github_writes":False,"production_modified":False,
+                "deployment_authorized":False,"execution_authorized":False,
+                "queue_modified":False,"full_suite":False}.items()),"native mismatch summary binding")
+            raw=read(directory/"request-pack.json")
+            pack=load(directory/"request-pack.json")
+            require(pack["mode"]=="suite" and pack["head"]==ctx.head
+                    and pack["entry"]==entry and pack["test"]==test
+                    and read(directory/"test.mjs")==harness
+                    and load(directory/"execution-intent.json")=={
+                        "sha256":digest(raw),"harness_sha256":harness_pin,"image":image},
+                    "native mismatch execution binding")
+            # Reconstruct the precise allowed closure from its saved bytes
+            # against the current inventory, not arbitrary receipt metadata.
+            probe=root/"runtime"
+            require(probe.is_dir() and probe.resolve()==probe,"native probe path")
+            def dep_fetch(row):
+                return read(probe/("manifest.json" if row["path"].endswith("/package.json")
+                                   else row["path"].rsplit("/",1)[-1]))
+            manifest,lock,workspace,versions=original_suite.inputs(ctx.inventory,dep_fetch)
+            dependency_data={"package.json":blob_sha(manifest),"pnpm-lock.yaml":blob_sha(lock),
+                original_suite.WORKSPACE:blob_sha(workspace) if workspace is not None else None,
+                "versions":versions,"prior_preexecution_deferral_sha256":summary["prior_preexecution_deferral_sha256"]}
+            require(load(probe/"dependency-inputs.json")==dependency_data
+                    and summary["dependency_inputs_sha256"]==digest(read(probe/"dependency-inputs.json"))
+                    and summary["direct_dependency_versions"]==versions,"native mismatch dependency binding")
+            probe_pack={"mode":"probe","versions":{k:versions[k] for k in sorted(original_suite.REQUIRED)}}
+            require(original_suite.validate_receipt(load(probe/"receipt.json"),encode(probe_pack).encode(),probe_pack)["state"]
+                    =="runtime_ready","native mismatch probe binding")
+            require(original_suite.collect(ctx.head,entry,test,ctx.inventory,
+                    lambda row:pack["files"][row["path"]]["source"].encode(),versions)==pack,
+                    "native mismatch closure binding")
+            receipt=original_suite.validate_receipt(load(directory/"receipt.json"),raw,pack)
+            count=len(receipt["cases"]);passed=sum(c["passed"] for c in receipt["cases"])
+            require(receipt["state"]=="suite_mismatch" and count>passed
+                    and summary["original_suite_checks"]==count
+                    and summary["original_suite_checks_passed"]==passed,
+                    "native mismatch outcome binding")
+        except (RuntimeError,ValueError,KeyError,TypeError,IndexError,AttributeError,OSError):
+            # Evidence is a ranking hint, not a trusted control. Fail closed
+            # without rerunning or mutating any prior original test outcome.
+            continue
+        ctx.guard.check()
+        mismatches.append((count-passed,by_path[entry]))
+    return max(mismatches,key=lambda x:x[0])[1] if mismatches else None
 
 
 def run_repository_replay(ctx,api,choice):
@@ -1627,8 +1704,16 @@ def main():
             # can then outrank verification-only/planning or speculative audit.
             active_audit=any((result_root(a["request"])/"started.json").exists()
                              or (result_root(a["request"])/"plan.json").exists() for a in audits[:SCREEN_BATCH])
-            fallback=audits[0] if audits else None;mismatch=None
-            if not work and audits:
+            fallback=audits[0] if audits else None;mismatch=None;native_mismatch=None
+            if not work and not active_audit and audits:
+                native_mismatch=original_mismatch_lead(ctx,state,audits)
+                if native_mismatch is not None:
+                    fallback=native_mismatch
+                    print(encode({"stage":"BF","state":"original_suite_mismatch_prioritized",
+                         "request":native_mismatch["request"],"path":native_mismatch["evidence"]["path"],
+                         "base_commit":head,"verified_repairs":0,"deployment_authorized":False,
+                         "production_modified":False,"github_writes":False,"queue_modified":False}),flush=True)
+            if not work and audits and native_mismatch is None:
                 fallback,screens=prescreen_audits(ctx,audits,result_root)
                 if not active_audit:
                     mismatch,scouts=scout_audits(ctx,screens,result_root)
@@ -1643,7 +1728,7 @@ def main():
                     request=excluded["request"];root=result_root(request)
                     summary(root,request,"audit_screened_out","Only primitive literal exports found; current BF harness requires callable exports. No defect conclusion.",elapsed,False,excluded)
                     screened_out+=1
-            read_only=not work and not active_audit and mismatch is None
+            read_only=not work and not active_audit and mismatch is None and native_mismatch is None
             native_suite_result=run_original_suite(ctx,state) if read_only else None
             read_only=read_only and native_suite_result is None
             replay_choice=repository_replay.choose(ctx,rows,result_root) if read_only else None
@@ -1722,6 +1807,7 @@ def main():
             "original_suite_checks":native_suite_result["original_suite_checks"] if native_suite_result else 0,
             "original_suite_checks_passed":native_suite_result["original_suite_checks_passed"] if native_suite_result else 0,
             "original_suite_mismatches":int(native_suite_result is not None and native_suite_result["state"]=="original_suite_mismatch"),
+            "original_suite_mismatch_prioritized":int(native_mismatch is not None),
             "repository_replay_attempts":int(replay_result is not None),
             "repository_replay_checks":replay_result["behavior_checks"] if replay_result else 0,
             "repository_replay_checks_passed":replay_result["behavior_checks_passed"] if replay_result else 0,

@@ -28,7 +28,7 @@ REQUIRED={"vitest","vite"}
 MAX_FILES=16
 MAX_BYTES=96000
 MAX_FILE=24000
-MAX_SUITES=8
+MAX_SUITES=32
 SHA=re.compile(r"[0-9a-f]{40}")
 VERSION=re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
 PATH=re.compile(r"vendor-panel/src/[A-Za-z0-9_./-]+\.(?:ts|tsx|js|jsx)")
@@ -150,7 +150,12 @@ def resolve(path,specifier,inventory):
         base=posixpath.normpath(posixpath.join(posixpath.dirname(path),specifier))
     elif specifier.startswith("@/"):
         base=posixpath.normpath(PREFIX+specifier[2:])
-    else:raise ValueError("unsupported suite dependency")
+    else:
+        # Bounded diagnostic only. Do not echo URLs, free-form import strings,
+        # arbitrary paths, or any raw source. No new package is admitted.
+        if re.fullmatch(r"(?:node:)?(?:@[a-z0-9_-]+/)?[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*){0,3}",specifier) and len(specifier)<=80:
+            raise ValueError("unsupported suite dependency: "+specifier)
+        raise ValueError("unsupported suite dependency: non-package specifier")
     choices=[base] if base.endswith(EXTENSIONS) else [base+e for e in EXTENSIONS]+[base+"/index"+e for e in EXTENSIONS]
     matches=[p for p in choices if p in inventory]
     require(len(matches)==1 and file_ok(matches[0],inventory[matches[0]]),"missing, ambiguous, or protected suite dependency")
