@@ -23,6 +23,29 @@ const jsonFile = (p,max=2**20) => {
 };
 const beneath = (p, root) => p===root || p.startsWith(root+path.sep);
 
+// Package manifests can carry large generated export maps (notably date-fns).
+// Keep a separate, bounded metadata reader; no change to test-pack or report
+// limits. Verify regular files and their location before reading any JSON.
+const MAX_PACKAGE_METADATA=2**20;
+function packageManifest(file, root){
+  const reject=code=>{const error=Error("package metadata rejected");error.code=code;throw error};
+  const resolved=fs.realpathSync(file);
+  if(!beneath(resolved,root))reject("METADATA_OUTSIDE_ROOT");
+  const st=fs.statSync(resolved);
+  if(!st.isFile())reject("METADATA_NOT_FILE");
+  if(st.size>MAX_PACKAGE_METADATA)reject("METADATA_TOO_LARGE");
+  const raw=fs.readFileSync(resolved);
+  if(raw.length>MAX_PACKAGE_METADATA)reject("METADATA_TOO_LARGE");
+  let info;
+  try{info=JSON.parse(raw.toString("utf8"))}
+  catch{reject("METADATA_INVALID_JSON")}
+  if(!info||typeof info!=="object"||Array.isArray(info)
+    ||!Object.hasOwn(info,"name")||typeof info.name!=="string"
+    ||!Object.hasOwn(info,"version")||typeof info.version!=="string")reject("METADATA_INVALID_SHAPE");
+  return info;
+}
+
+
 function roots(depRoot) {
   return [...new Set([depRoot,"/app/vendor-panel","/app","/app/frontend","/usr/src/app","/workspace"]
     .filter(r=>typeof r==="string"&&r.startsWith("/")&&!beneath(r,"/tmp")&&!beneath(r,"/lab")))];
@@ -36,7 +59,8 @@ export function runtime(versions, depRoot) {
   // The only exported failure details are bounded stage labels and known
   // filesystem/resolver codes. Never echo raw paths, metadata or exceptions.
   const safeCode=e=>["ENOENT","EACCES","EPERM","ENOTDIR","ELOOP",
-    "ERR_PACKAGE_PATH_NOT_EXPORTED","MODULE_NOT_FOUND"].includes(e?.code)?e.code:"invalid";
+    "ERR_PACKAGE_PATH_NOT_EXPORTED","MODULE_NOT_FOUND","METADATA_OUTSIDE_ROOT",
+    "METADATA_NOT_FILE","METADATA_TOO_LARGE","METADATA_INVALID_JSON","METADATA_INVALID_SHAPE"].includes(e?.code)?e.code:"invalid";
   for (const root of roots(depRoot)) {
     let stage="node_modules";
     try {
@@ -50,7 +74,7 @@ export function runtime(versions, depRoot) {
         stage=name+":location";
         need(beneath(dir,nm),"dependency outside selected image node_modules");
         stage=name+":metadata";
-        const info=jsonFile(path.join(dir,"package.json"),64000);
+        const info=packageManifest(path.join(dir,"package.json"),dir);
         stage=name+":version";
         need(info.name===name&&info.version===version,"locked dependency version mismatch");
         dirs[name]=dir;
@@ -63,7 +87,8 @@ export function runtime(versions, depRoot) {
       stage="vitest:vite-resolution";
       const vite=fs.realpathSync(createRequire(cli).resolve("vite/package.json"));
       stage="vitest:vite-metadata";
-      need(beneath(vite,nm)&&jsonFile(vite,64000).version===versions.vite,
+      const viteInfo=packageManifest(vite,nm);
+      need(viteInfo.name==="vite"&&viteInfo.version===versions.vite,
            "Vitest-resolved Vite version mismatch");
       matches.set(nm,{nm,dirs,cli});
     } catch(e) {
