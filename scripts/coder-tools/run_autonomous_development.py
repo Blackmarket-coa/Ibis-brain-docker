@@ -25,6 +25,7 @@ from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
 from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection, native_controls
+from development_agent import ci_intake
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1832,6 +1833,7 @@ def main():
             active_audit=any((result_root(a["request"])/"started.json").exists()
                              or (result_root(a["request"])/"plan.json").exists() for a in audits[:SCREEN_BATCH])
             fallback=audits[0] if audits else None;mismatch=None;native_mismatch=None
+            ci_lead=None;ci_result=None
             if not work and not active_audit and audits:
                 native_mismatch=original_mismatch_lead(ctx,state,audits)
                 if native_mismatch is not None:
@@ -1855,7 +1857,18 @@ def main():
                     request=excluded["request"];root=result_root(request)
                     summary(root,request,"audit_screened_out","Only primitive literal exports found; current BF harness requires callable exports. No defect conclusion.",elapsed,False,excluded)
                     screened_out+=1
-            read_only=not work and not active_audit and mismatch is None and native_mismatch is None
+            if not work and not active_audit and mismatch is None and native_mismatch is None:
+                closed={a["request"] for a,h,_,_ in screens if h["classification"]=="literal_only"}
+                ci_lead,ci_result=ci_intake.poll(ctx,api,rows,state,
+                    [a for a in audits if a["request"] not in closed],private_dir)
+                if ci_result is not None:print(encode(ci_result),flush=True)
+                if ci_lead is not None:
+                    fallback=ci_lead
+                    print(encode({"stage":"BF","state":"ci_annotation_prioritized",
+                          "request":ci_lead["request"],"path":ci_lead["evidence"]["path"],
+                          "base_commit":head,"verified_repairs":0,"github_writes":False,
+                          "queue_modified":False,"production_modified":False,"deployment_authorized":False}),flush=True)
+            read_only=not work and not active_audit and mismatch is None and native_mismatch is None and ci_lead is None
             native_suite_result=run_original_suite(ctx,state) if read_only else None
             read_only=read_only and native_suite_result is None
             helper_result=run_helper_projection(ctx,state) if read_only else None
@@ -1931,6 +1944,10 @@ def main():
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "ci_intake_attempts":int(ci_result is not None),
+            "ci_intake_current_failures":sum(x["state"]=="current_failure" for x in ci_result["observations"]) if ci_result else 0,
+            "ci_intake_annotation_leads":len(ci_result["leads"]) if ci_result else 0,
+            "ci_intake_annotation_prioritized":int(ci_lead is not None),
             "original_suite_attempts":int(native_suite_result is not None),
             "original_suite_runtime_ready":int(native_suite_result is not None and native_suite_result["original_suite_runtime_ready"]),
             "original_suite_checks":native_suite_result["original_suite_checks"] if native_suite_result else 0,

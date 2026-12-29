@@ -139,7 +139,7 @@ def current_main(api, repo):
     return head
 
 
-def failed_ci(api, repo, heads=None):
+def current_ci_runs(api, repo):
     # Inspect newest run per workflow on the exact current main commit.
     # A historical failure or an earlier failed run superseded by success
     # must not monopolize a queue for unrelated current development.
@@ -162,9 +162,14 @@ def failed_ci(api, repo, heads=None):
         elif key == latest[workflow][0]:
             require(row == latest[workflow][1], "conflicting workflow identity")
     require(current_main(api, repo) == head, "main moved during CI scan")
+    return head, {workflow: row for workflow, (_, row) in sorted(latest.items())}
+
+
+def failed_ci(api, repo, heads=None):
+    head, latest = current_ci_runs(api, repo)
     if heads is not None:
         heads[repo] = head
-    for workflow, (_, row) in sorted(latest.items()):
+    for workflow, row in latest.items():
         if (row.get("status"), row.get("conclusion")) != ("completed", "failure"):
             continue
         yield finding(repo, "ci", [workflow, head],

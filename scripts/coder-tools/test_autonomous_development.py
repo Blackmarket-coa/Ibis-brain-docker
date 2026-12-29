@@ -3729,3 +3729,110 @@ console.log("Generated export map bytes: "+Buffer.byteLength(valid));
             result=subprocess.run(["node","--input-type=module","-e",script,str(Path(tmp).resolve())],
                 cwd=Path(__file__).resolve().parent,capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stderr)
+
+
+class CIIntakeTests(unittest.TestCase):
+    def fixture(self):
+        from development_agent import ci_intake as ci
+        from development_agent.work_navigation import audit_signal
+        head = "a" * 40
+        good = "vendor-panel/src/lib/amount.ts"
+        protected = "backend/src/payment.ts"
+        inventory = {p: {"path": p, "type": "blob", "mode": "100644",
+                         "sha": blob_sha(p.encode()), "size": 100} for p in (good, protected)}
+        signal = audit_signal(good, inventory[good]["sha"])
+        runs = []
+        rows = {}
+        for wid, rid, name in ((1, 10, "CI/CD Pipeline"), (2, 20, "Security Scanning"), (3, 30, "Old workflow")):
+            instruction = ci.PREFIX + f"{wid} at {REPO} commit {head}."
+            request = finding(REPO, "ci", [wid, head], instruction, "high", {})["request"]
+            rows[request] = {"request": request, "instruction": instruction, "status": "paused", "admitted": 0}
+            runs.append({"workflow_id": wid, "id": rid, "run_attempt": 1, "head_sha": head,
+                         "head_branch": "main", "created_at": "2026-12-29T00:00:00Z",
+                         "status": "completed", "conclusion": "success" if wid == 3 else "failure", "name": name})
+        def job(rid, jid, name, step):
+            return {"id": jid, "run_id": rid, "run_attempt": 1, "head_sha": head,
+                    "status": "completed", "conclusion": "failure", "name": name,
+                    "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/{jid}",
+                    "steps": [{"name": step, "conclusion": "failure"}]}
+        test = job(10, 101, "Unit Tests", "Run unit tests")
+        security = job(20, 201, "Trivy Filesystem Scan", "Trivy fs")
+        paths = {
+            "/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": head}},
+            f"/actions/runs?branch=main&head_sha={head}&per_page=100": {"total_count": 3, "workflow_runs": runs},
+            "/actions/runs/10/attempts/1/jobs?per_page=100": {"total_count": 1, "jobs": [test]},
+            "/actions/runs/20/attempts/1/jobs?per_page=100": {"total_count": 1, "jobs": [security]},
+            "/check-runs/101": {"id": 101, "head_sha": head, "status": "completed",
+                                "conclusion": "failure", "output": {"annotations_count": 3}},
+            "/check-runs/101/annotations?per_page=50": [
+                {"annotation_level": "failure", "path": good, "message": "UNTRUSTED REMOTE PROSE"},
+                {"annotation_level": "failure", "path": protected},
+                {"annotation_level": "warning", "path": good}],
+        }
+        class API:
+            def __init__(self):
+                self.calls = []
+            def get(self, repo, endpoint):
+                if repo != REPO: raise AssertionError("wrong repo")
+                self.calls.append(endpoint)
+                return paths[endpoint]
+        return head, inventory, [signal], rows, paths, API()
+
+    def test_current_attempt_only_and_no_remote_prose_or_gate_lead(self):
+        from development_agent import ci_intake as ci
+        head, inventory, audits, rows, _, api = self.fixture()
+        observations, leads = ci.inspect(api, rows, head, inventory, audits, 0)
+        self.assertEqual([o["state"] for o in observations],
+                         ["current_failure", "current_failure", "not_current_failure"])
+        self.assertEqual(observations[1]["jobs"][0]["category"], "security_or_release_gate")
+        self.assertEqual([l["request"] for l in leads], [audits[0]["request"]])
+        self.assertNotIn("UNTRUSTED", encode([observations, leads]))
+        self.assertNotIn("/check-runs/201", api.calls)
+        self.assertFalse(any("/logs" in c for c in api.calls))
+        # Row must retain exact paused/unadmitted discovery identity.
+        for row in rows.values(): row["admitted"] = 1
+        self.assertEqual(ci.requests(rows, head), {})
+
+    def test_reject_incomplete_stale_or_misdirected_evidence(self):
+        from development_agent import ci_intake as ci
+        for variant in ("incomplete", "wrong_check", "foreign_url", "wrong_job_attempt", "superseded"):
+            head, inventory, audits, rows, paths, api = self.fixture()
+            jobs_path = "/actions/runs/10/attempts/1/jobs?per_page=100"
+            if variant == "incomplete":
+                paths[jobs_path]["total_count"] = 2
+            elif variant == "wrong_check":
+                paths["/check-runs/101"]["head_sha"] = "b" * 40
+            elif variant == "foreign_url":
+                paths[jobs_path]["jobs"][0]["check_run_url"] = "https://example.org/check-runs/101"
+            elif variant == "wrong_job_attempt":
+                paths[jobs_path]["jobs"][0]["run_attempt"] = 2
+            else:
+                original = api.get
+                def get(repo, endpoint):
+                    value = original(repo, endpoint)
+                    if endpoint.startswith("/actions/runs?") and api.calls.count(endpoint) == 2:
+                        value["workflow_runs"][0]["run_attempt"] = 2
+                    return value
+                api.get = get
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                ci.inspect(api, rows, head, inventory, audits, 0)
+
+    def test_once_per_window_and_no_cached_or_uncertain_lead(self):
+        from development_agent import ci_intake as ci
+        from types import SimpleNamespace
+        from run_discovered_fbm import private_dir
+        head, inventory, audits, rows, _, api = self.fixture()
+        ctx = SimpleNamespace(head=head, inventory=inventory, guard=SimpleNamespace(check=lambda: None))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lead, result = ci.poll(ctx, api, rows, root, audits, private_dir, now=3600)
+            self.assertEqual(lead, audits[0])
+            self.assertEqual(result["verified_repairs"], 0)
+            count = len(api.calls)
+            self.assertEqual(ci.poll(ctx, api, rows, root, audits, private_dir, now=3610), (None, None))
+            self.assertEqual(len(api.calls), count)
+            directory = root / "ci-intake-v1" / (head + "-2")
+            private_dir(directory)
+            (directory / "intent.json").write_text("{}")
+            self.assertEqual(ci.poll(ctx, api, rows, root, audits, private_dir, now=7200), (None, None))
+            self.assertEqual(len(api.calls), count)
