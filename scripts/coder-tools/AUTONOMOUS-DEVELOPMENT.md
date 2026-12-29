@@ -881,3 +881,23 @@ No automatic enrollment or worker scheduling yet. Owner must inspect the
 actual qualified image receipt and original test observation first. The
 existing approved Vitest image, test harness and all BF repair gates are
 unchanged.
+
+An already built owner candidate may be resumed with
+`provision_native_jest.py --owner-resume <exact-build-directory-basename>`.
+This is an explicit owner operation under the same leases/host guard and
+48 GiB floor on both filesystems. It does not install dependencies, build
+an image, use a mutable tag, enroll the runtime or modify the old evidence.
+Recompute the pinned projection from the current main head and exact
+source blobs; require identical saved bytes, versions, image ID, harness,
+probe and smoke packs/receipts before a new bounded original-suite
+observation. A changed source head, modified evidence or missing local
+image cannot qualify. Write a distinct resume directory (at most four)
+only when earlier probe directories have no execution intent or receipt
+and no non-deferred summary. Never reexecute an uncertain or completed
+test. Check the live head before recording intent and again after
+preserving the independent receipt. Honor public-read cooldown; seal a
+deferred summary with retry epoch and no credited checks instead of
+recalling the throttled ref in an exception handler. A throttle after
+intent is non-replayable; a saved result is not a successful qualification
+until the final live-head check succeeds. The owner can inspect the
+evidence; automatic scheduling and enrollment remain out of scope.

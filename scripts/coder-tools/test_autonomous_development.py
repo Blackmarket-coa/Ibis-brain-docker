@@ -3924,3 +3924,93 @@ assert.throws(()=>parseReport(report,file,1));
         result=subprocess.run(["node","--input-type=module","-e",js],cwd=Path(__file__).resolve().parent,
                               capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
+
+
+class BackendJestResumeTests(unittest.TestCase):
+    def test_preexecution_cooldown_can_resume_but_postintent_cannot(self):
+        from unittest.mock import patch, Mock
+        import provision_native_jest as p
+        from development_agent.source_reads import ReadThrottled
+        from development_agent.fedora import load
+        versions={k:"1.0.0" for k in p.lock.NAMES}
+        head="a"*40;image="sha256:"+"b"*64;harness=b"test harness"
+        pack=p.jest.smoke_pack(head,versions)
+        pair=(pack["entry"],pack["test"])
+        result={"hashes":{"A":digest(encode(pack).encode())},"state":"suite_passed","reason":"fixture",
+                "versions":versions,"cases":[{"id":"1"*64,"passed":True}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(p.jest,"candidates",return_value=[pair]), \
+                patch.object(p.jest,"collect",return_value=pack),patch.object(p,"NodeImageChecks") as runner:
+            root=Path(tmp)
+            current=Mock(side_effect=[None,ReadThrottled(1234,403)])
+            summary=p.repository_probe(root,head,{},None,versions,harness,image,current)
+            self.assertEqual(summary["attempted"],0)
+            self.assertEqual(summary["retry_after_epoch"],1234)
+            self.assertEqual(p.probe_exit(summary),75)
+            self.assertEqual(current.call_count,2)
+            runner.assert_not_called()
+            self.assertFalse((root/"repository-probe/execution-intent.json").exists())
+            next_dir=p.resume_directory(root)
+            runner.return_value.return_value=result
+            current=Mock(side_effect=[None,None,ReadThrottled(5678,403)])
+            summary=p.repository_probe(root,head,{},None,versions,harness,image,current,directory=next_dir)
+            self.assertEqual(summary["attempted"],1)
+            self.assertEqual(summary["checks"],0)
+            self.assertEqual(summary["retry_after_epoch"],5678)
+            self.assertEqual(load(next_dir/"receipt.json"),result)
+            runner.assert_called_once()
+            with self.assertRaisesRegex(ValueError,"never repeat"):p.resume_directory(root)
+
+    def test_resume_binds_original_projection_and_smoke_receipts(self):
+        import provision_native_jest as p
+        from development_agent.fedora import seal
+        head="a"*40;image="sha256:"+"b"*64;harness=b"test harness"
+        projected=(b"manifest",b"lock",b"workspace")
+        inventory={p.lock.PROJECT+"/"+name:{"type":"blob","mode":"100644","sha":blob_sha(raw)}
+                   for name,raw in zip(p.lock.SOURCE_FILES,projected)}
+        versions={k:"1.0.0" for k in p.lock.NAMES}
+        preflight={"exact_versions":versions}
+        def receipt(pack,state,cases):
+            return {"hashes":{"A":digest(encode(pack).encode())},"state":state,"reason":"fixture",
+                    "versions":versions,"cases":cases}
+        probe={"mode":"probe","versions":versions}
+        smoke=p.jest.smoke_pack(head,versions)
+        record={"schema":1,"image":image,"base_image":p.IMAGE,"head":head,"source_blobs":p.jest.pins(inventory),
+                "projected_manifest_sha256":digest(projected[0]),"projected_lock_sha256":digest(projected[1]),
+                "workspace_sha256":digest(projected[2]),"harness_sha256":digest(harness),"versions":versions,
+                "package_manager":{"version":p.lock.MANAGER,"integrity":"sha512-AAAA=="},
+                "probe":receipt(probe,"runtime_ready",[]),
+                "smoke":receipt(smoke,"suite_passed",[{"id":s*64,"passed":True} for s in "12"])}
+        with tempfile.TemporaryDirectory() as tmp:
+            parent=Path(tmp);name=head[:12]+"-abcdefgh";root=parent/name;root.mkdir(mode=0o700)
+            seal(root/"projection.json",preflight)
+            seal(root/"approved-candidate.json",record);seal(root/"candidate-image.json",{"image":image})
+            for name0,raw in zip(p.lock.SOURCE_FILES,projected):seal(root/name0,raw)
+            for name0,pack in (("probe",probe),("smoke",smoke)):
+                directory=root/name0;directory.mkdir(mode=0o700)
+                seal(directory/"request-pack.json",encode(pack).encode())
+                seal(directory/"test.mjs",harness);seal(directory/"receipt.json",record[name0])
+            got,validated,directory=p.bind_resume(parent,name,head,inventory,projected,harness,preflight)
+            self.assertEqual((got,validated,directory),(root,record,root/"repository-probe-resume-1"))
+            for bad in ("../"+name,"x"*12+"-abcdefgh"):
+                with self.assertRaises(ValueError):p.bind_resume(parent,bad,head,inventory,projected,harness,preflight)
+            with self.assertRaises(ValueError):p.bind_resume(parent,name,head,inventory,projected,b"changed",preflight)
+            (root/"package.json").write_bytes(b"changed")
+            with self.assertRaises(ValueError):p.bind_resume(parent,name,head,inventory,projected,harness,preflight)
+
+    def test_successful_repository_probe_checks_and_never_repeats(self):
+        from unittest.mock import patch, Mock
+        import provision_native_jest as p
+        head="a"*40;versions={k:"1.0.0" for k in p.lock.NAMES}
+        pack=p.jest.smoke_pack(head,versions)
+        result={"hashes":{"A":digest(encode(pack).encode())},"state":"suite_passed","reason":"fixture",
+                "versions":versions,"cases":[{"id":"1"*64,"passed":True}]}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(p.jest,"candidates",return_value=[(pack["entry"],pack["test"])]), \
+                patch.object(p.jest,"collect",return_value=pack),patch.object(p,"NodeImageChecks") as runner:
+            runner.return_value.return_value=result
+            root=Path(tmp)
+            summary=p.repository_probe(root,head,{},None,versions,b"harness","sha256:"+"b"*64,Mock())
+            self.assertEqual(summary["state"],"backend_jest_repository_probe_passed")
+            self.assertEqual(summary["checks_passed"],1)
+            self.assertEqual(p.probe_exit(summary),0)
+            self.assertEqual(summary["verified_repairs"],0)
+            with self.assertRaisesRegex(ValueError,"never repeat"):p.resume_directory(root)
