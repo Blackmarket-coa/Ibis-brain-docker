@@ -737,3 +737,33 @@ name/version, invalid JSON, invalid shape, >1 MiB, non-file and escaped
 symlink. These fixture tests do not prove actual native runtime
 qualification; still require pre/post cleanup resolution, nonroot
 networkless candidate probe and actual Vitest smoke on Fedora.
+
+### BF: bounded native coverage and failure-guided audit selection
+
+The qualified Fedora image executed three of the initial eight candidate
+suites successfully: vault-status (6/6), pos-helpers (10/10), and
+reply-routing (4/4). Five candidates deferred for unsupported dependencies.
+No native test failed, no inference or verified repair was recorded, and
+no product code changed. The pinned vendor-panel inventory has 23
+source/test pairs under the existing selection rules. Raise the lifetime
+per-identity candidate frontier from eight to 32 while keeping the same
+ordering, identity namespace, immutable image, harness, and one candidate
+per idle worker cycle. All eight old closure records stay untouched; do
+not rerun completed or uncertain native execution intents. Future unsupported
+imports receive bounded package-specifier diagnostics, not automatic
+dependency admission. No filesystem, additional package, configuration,
+or protected module access is enabled.
+
+On idle cycles, a closed native suite mismatch can prioritize its
+still-eligible source audit ahead of speculative discovery. Revalidate
+the current head, source/test closure, pinned dependency blobs, native
+receipt, execution intent and harness/image binding, including a real
+nonzero failed-test count. Passes, deferrals, stale/invalid evidence and
+already admitted/closed audit requests cannot supply that lead. Existing
+queued or active work takes precedence. A mismatch is only an investigation
+lead: the model still needs to establish an independent reproducible
+defect under the existing single-module repair and owner-review gates.
+No new admission, repair, PR, production or deployment authority follows
+from a native test receipt alone. The scheduler uses the existing bounded
+per-cycle source cache for small pinned blobs. No runtime re-enrollment or
+new image build is needed for this Python-only change.

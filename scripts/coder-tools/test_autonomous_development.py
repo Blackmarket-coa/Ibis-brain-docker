@@ -3012,6 +3012,93 @@ console.log(JSON.stringify({pass:parseReport(report,p,0),fail:parseReport(mismat
                 self.assertIsNone(run_original_suite(ctx,root))
                 self.assertEqual(calls,["probe","suite"] if available else ["probe"])
 
+    def test_extended_native_frontier_keeps_completed_receipts(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        for i in range(12):
+            for old in (path,test):
+                name=old.replace("amount",f"amount{i:02}")
+                data=raw[old].replace(b"./amount",f"./amount{i:02}".encode())
+                inv[name]={"path":name,"sha":blob_sha(data),"size":len(data),"type":"blob","mode":"100644"}
+                blobs[blob_sha(data)]=data
+        self.assertEqual(len(suite.candidates(inv)),13)
+        with tempfile.TemporaryDirectory() as tmp:
+            from unittest.mock import patch
+            calls=[]
+            def runner(d,h,snapshot):
+                pack=json.loads(snapshot["A"])
+                calls.append(pack.get("test","probe"))
+                return {"hashes":{"A":digest(snapshot["A"])},
+                        "state":"runtime_ready" if pack["mode"]=="probe" else "suite_passed",
+                        "reason":"fixture","versions":pack["versions"],
+                        "cases":[] if pack["mode"]=="probe" else [{"id":"b"*64,"passed":True}]}
+            ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),
+                source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),graph_test=runner)
+            root=Path(tmp)
+            with patch.object(suite,"MAX_SUITES",8):
+                for i in range(9):self.assertIsNotNone(run_original_suite(ctx,root))
+                self.assertIsNone(run_original_suite(ctx,root))
+            summaries={p:p.read_bytes() for p in root.rglob("summary.json")}
+            for i in range(5):self.assertIsNotNone(run_original_suite(ctx,root))
+            self.assertIsNone(run_original_suite(ctx,root))
+            self.assertEqual(calls,["probe"]+[t for _,t in suite.candidates(inv)])
+            self.assertTrue(all(p.read_bytes()==b for p,b in summaries.items()))
+            self.assertEqual(len(list(root.rglob("summary.json"))),14)
+
+    def test_native_mismatch_lead_requires_current_closed_receipt(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite,original_mismatch_lead
+        from development_agent.work_navigation import audit_signal
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        for outcome in ("suite_passed","suite_mismatch","deferred"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                def runner(d,h,snapshot):
+                    pack=json.loads(snapshot["A"])
+                    is_probe=pack["mode"]=="probe"
+                    return {"hashes":{"A":digest(snapshot["A"])},
+                        "state":"runtime_ready" if is_probe else outcome,"reason":"fixture",
+                        "versions":pack["versions"],
+                        "cases":[] if is_probe or outcome=="deferred" else
+                            [{"id":"b"*64,"passed":outcome=="suite_passed"}]}
+                ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),
+                    source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),graph_test=runner)
+                signal=audit_signal(path,inv[path]["sha"])
+                self.assertIsNone(original_mismatch_lead(ctx,root,[signal]))
+                run_original_suite(ctx,root)
+                run_original_suite(ctx,root)
+                self.assertEqual(original_mismatch_lead(ctx,root,[signal]),
+                                  signal if outcome=="suite_mismatch" else None)
+                self.assertIsNone(original_mismatch_lead(ctx,root,[]))
+                if outcome!="suite_mismatch":continue
+                ctx.head="c"*40
+                self.assertIsNone(original_mismatch_lead(ctx,root,[signal]))
+                ctx.head="a"*40
+                receipt=next(root.glob("original-vitest-v2/*/suites/*/receipt.json"))
+                saved=receipt.read_bytes()
+                forged=json.loads(saved)
+                forged["hashes"]["A"]="c"*64
+                receipt.write_text(json.dumps(forged))
+                self.assertIsNone(original_mismatch_lead(ctx,root,[signal]))
+                receipt.write_bytes(saved)
+                summary=receipt.with_name("summary.json")
+                data=json.loads(summary.read_bytes());data["original_suite_checks_passed"]=1
+                summary.write_text(json.dumps(data))
+                self.assertIsNone(original_mismatch_lead(ctx,root,[signal]))
+
+    def test_native_dependency_deferral_diagnostic_is_bounded(self):
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        for specifier,reason in (("react-dom/server","react-dom/server"),("node:fs","node:fs"),
+                ("i18next","i18next"),("https://example.test/private","non-package specifier"),
+                ("x"*1000,"non-package specifier"),("evil\npath","non-package specifier")):
+            with self.assertRaises(ValueError) as exc:
+                suite.resolve(path,specifier,inv)
+            self.assertEqual(str(exc.exception),"unsupported suite dependency: "+reason)
+        self.assertEqual(suite.resolve(path,"react-dom",inv),"react-dom")
+
     def test_interrupted_probe_never_reexecuted(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
