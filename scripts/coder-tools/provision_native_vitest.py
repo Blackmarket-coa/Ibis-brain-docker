@@ -32,9 +32,11 @@ cd /ibis-native-vendor
 cp /ibis-build/package.json /ibis-build/pnpm-lock.yaml /ibis-build/pnpm-workspace.yaml .
 mkdir -p "$HOME" /tmp/ibis-pnpm
 node /ibis-build/bootstrap_native_pnpm.mjs
-node /tmp/ibis-pnpm/package/bin/pnpm.mjs install --frozen-lockfile --ignore-scripts --store-dir /tmp/ibis-pnpm-store --config.manage-package-manager-versions=false --registry=https://registry.npmjs.org/
+node /tmp/ibis-pnpm/package/bin/pnpm.mjs install --frozen-lockfile --ignore-scripts --store-dir /tmp/ibis-pnpm-store --config.node-linker=isolated --config.enable-global-virtual-store=false --config.package-import-method=copy --config.manage-package-manager-versions=false --registry=https://registry.npmjs.org/
 node --input-type=module -e 'import fs from "node:fs"; for (const name of ["package.json","pnpm-lock.yaml","pnpm-workspace.yaml"]) { if (!fs.readFileSync(name).equals(fs.readFileSync("/ibis-build/"+name))) throw Error("Frozen input changed: "+name); }'
+node /ibis-build/qualify_native_layout.mjs prepare
 rm -rf /tmp/ibis-pnpm /tmp/ibis-pnpm-store /tmp/ibis-npm-cache "$HOME"
+node /ibis-build/qualify_native_layout.mjs after-cleanup
 '''
 GIB=2**30
 MIN_START=int(48.75*GIB)
@@ -75,8 +77,12 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
     guard.check()
     inputs=root/"build-inputs";private_dir(inputs)
     bootstrap=(HERE/"bootstrap_native_pnpm.mjs").read_bytes()
+    layout=(HERE/"qualify_native_layout.mjs").read_bytes()
+    version_bytes=encode(versions).encode()
     for name,data in (("package.json",manifest),("pnpm-lock.yaml",lock),("pnpm-workspace.yaml",workspace),
-                      ("install.sh",INSTALL.encode()),("bootstrap_native_pnpm.mjs",bootstrap)):
+                      ("install.sh",INSTALL.encode()),("bootstrap_native_pnpm.mjs",bootstrap),
+                      ("qualify_native_layout.mjs",layout),("autonomous_original_vitest.mjs",harness),
+                      ("runtime-versions.json",version_bytes)):
         frozen(inputs/name,data)
         # Private parent protects host contents; the capability-dropped
         # container root needs read-only access to these public build inputs.
@@ -89,7 +95,8 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
     require(len(info)==1 and info[0]["Id"]==IMAGE and not info[0]["Config"].get("Volumes"),"unsafe base image")
     seal(root/"build-intent.json",{"base_image":IMAGE,"head":head,"source_blobs":nr.pins(inventory),
         "manifest_sha256":digest(manifest),"lock_sha256":digest(lock),"workspace_sha256":digest(workspace),
-        "installer_sha256":digest(INSTALL.encode()),"bootstrap_sha256":digest(bootstrap)})
+        "installer_sha256":digest(INSTALL.encode()),"bootstrap_sha256":digest(bootstrap),
+        "layout_sha256":digest(layout),"harness_sha256":digest(harness),"runtime_versions_sha256":digest(version_bytes)})
     cid=None;image=None;accepted=False
     try:
         args=["docker","create","--pull=never","--network","bridge","--no-healthcheck","--restart","no",
