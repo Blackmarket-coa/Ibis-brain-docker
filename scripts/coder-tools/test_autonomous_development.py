@@ -4014,3 +4014,128 @@ class BackendJestResumeTests(unittest.TestCase):
             self.assertEqual(p.probe_exit(summary),0)
             self.assertEqual(summary["verified_repairs"],0)
             with self.assertRaisesRegex(ValueError,"never repeat"):p.resume_directory(root)
+
+
+class BackendJestAlternateTests(unittest.TestCase):
+    def fixture(self):
+        import provision_native_jest as p
+        head="a"*40;image="sha256:"+"b"*64;harness=b"test harness"
+        versions={k:"1.0.0" for k in p.lock.NAMES}
+        files={}
+        for name in ("a","bb","ccc"):
+            entry=f"backend/src/utils/{name}.ts"
+            test=f"backend/src/utils/__tests__/{name}.unit.spec.ts"
+            files[entry]=f"export const {name} = (x:number)=>x+1".encode()
+            files[test]=f'import {{ {name} }} from "../{name}"; it("check",()=>expect({name}(1)).toBe(2))'.encode()
+        inv={path:{"path":path,"type":"blob","mode":"100644","sha":blob_sha(raw),"size":len(raw)}
+             for path,raw in files.items()}
+        return head,image,harness,versions,inv,lambda row:files[row["path"]]
+
+    def original(self,root,head,image,harness,versions,inv,fetch):
+        import provision_native_jest as p
+        from development_agent.fedora import seal
+        entry,test=p.jest.candidates(inv)[0]
+        pack=p.jest.collect(head,entry,test,inv,fetch,versions)
+        raw=encode(pack).encode();d=root/"repository-probe";d.mkdir(mode=0o700)
+        seal(d/"test.mjs",harness);seal(d/"request-pack.json",raw)
+        seal(d/"execution-intent.json",{"sha256":digest(raw),"image":image,"harness_sha256":digest(harness)})
+        return d,pack,raw
+
+    def test_uncertain_original_allows_exactly_one_distinct_alternate(self):
+        import provision_native_jest as p
+        from development_agent.fedora import seal,read
+        from unittest.mock import Mock,patch
+        head,image,harness,versions,inv,fetch=self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);original,pack,raw=self.original(root,head,image,harness,versions,inv,fetch)
+            directory,frontier,excluded,binding=p.alternate_plan(root,head,inv,fetch,versions,harness,image)
+            self.assertEqual(excluded,(pack["entry"],pack["test"]))
+            self.assertEqual(frontier,p.jest.candidates(inv)[1:])
+            self.assertEqual(binding["prior_pack_sha256"],digest(raw))
+            directory.mkdir(mode=0o700);seal(directory/"alternate-binding.json",binding)
+            next_pack=p.jest.collect(head,*frontier[0],inv,fetch,versions)
+            report={"hashes":{"A":digest(encode(next_pack).encode())},"state":"suite_passed","reason":"fixture",
+                    "versions":versions,"cases":[{"id":"1"*64,"passed":True}]}
+            with patch.object(p,"NodeImageChecks") as runner:
+                runner.return_value.return_value=report
+                result=p.repository_probe(root,head,inv,fetch,versions,harness,image,Mock(),
+                                          directory=directory,frontier=frontier,excluded=excluded)
+                self.assertEqual(result["state"],"backend_jest_repository_probe_passed")
+                self.assertEqual(result["test_path"],frontier[0][1])
+                self.assertEqual(result["checks_passed"],1)
+                runner.return_value.assert_called_once_with({"A":encode(next_pack).encode()})
+            self.assertEqual(read(original/"request-pack.json"),raw)
+            self.assertFalse((original/"receipt.json").exists())
+            with self.assertRaisesRegex(ValueError,"at most one alternate"):
+                p.alternate_plan(root,head,inv,fetch,versions,harness,image)
+
+    def test_alternate_refuses_changed_prior_pack_or_saved_receipt(self):
+        import provision_native_jest as p
+        from development_agent.fedora import seal
+        head,image,harness,versions,inv,fetch=self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);original,pack,raw=self.original(root,head,image,harness,versions,inv,fetch)
+            (original/"request-pack.json").write_bytes(raw+b" ")
+            with self.assertRaisesRegex(ValueError,"prior execution binding"):
+                p.alternate_plan(root,head,inv,fetch,versions,harness,image)
+            (original/"request-pack.json").write_bytes(raw)
+            seal(original/"receipt.json",{"placeholder":True})
+            with self.assertRaisesRegex(ValueError,"reconcile instead"):
+                p.alternate_plan(root,head,inv,fetch,versions,harness,image)
+
+    def test_reconcile_saved_native_receipt_without_execution(self):
+        import provision_native_jest as p
+        from development_agent.fedora import seal,load
+        from development_agent.source_reads import ReadThrottled
+        from unittest.mock import Mock,patch
+        head,image,harness,versions,inv,fetch=self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);original,pack,raw=self.original(root,head,image,harness,versions,inv,fetch)
+            report={"hashes":{"A":digest(raw)},"state":"suite_passed","reason":"fixture",
+                    "versions":versions,"cases":[{"id":"1"*64,"passed":True}]}
+            seal(original/"receipt.json",report)
+            with patch.object(p,"NodeImageChecks") as runner:
+                with self.assertRaises(ReadThrottled):
+                    p.reconcile_probe(root,head,inv,fetch,versions,harness,image,Mock(side_effect=ReadThrottled(123,403)))
+                self.assertFalse((original/"reconciliation.json").exists())
+                result=p.reconcile_probe(root,head,inv,fetch,versions,harness,image,Mock())
+                self.assertTrue(result["reconciled"])
+                self.assertEqual(result["checks_passed"],1)
+                self.assertEqual(result["verified_repairs"],0)
+                self.assertEqual(load(original/"receipt.json"),report)
+                self.assertEqual(load(original/"reconciliation.json"),result)
+                with self.assertRaisesRegex(ValueError,"already reconciled"):
+                    p.reconcile_probe(root,head,inv,fetch,versions,harness,image,Mock())
+                runner.assert_not_called()
+
+    def test_alternate_receipt_reconciles_only_with_original_binding(self):
+        import provision_native_jest as p
+        from development_agent.fedora import seal
+        from development_agent.source_reads import ReadThrottled
+        from unittest.mock import Mock,patch
+        head,image,harness,versions,inv,fetch=self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);original,pack,raw=self.original(root,head,image,harness,versions,inv,fetch)
+            directory,frontier,excluded,binding=p.alternate_plan(root,head,inv,fetch,versions,harness,image)
+            directory.mkdir(mode=0o700);seal(directory/"alternate-binding.json",binding)
+            next_pack=p.jest.collect(head,*frontier[0],inv,fetch,versions)
+            report={"hashes":{"A":digest(encode(next_pack).encode())},"state":"suite_passed","reason":"fixture",
+                    "versions":versions,"cases":[{"id":"1"*64,"passed":True}]}
+            with patch.object(p,"NodeImageChecks") as runner:
+                runner.return_value.return_value=report
+                summary=p.repository_probe(root,head,inv,fetch,versions,harness,image,
+                    Mock(side_effect=[None,None,ReadThrottled(123,403)]),
+                    directory=directory,frontier=frontier,excluded=excluded)
+                self.assertEqual(summary["checks"],0)
+                self.assertEqual(summary["attempted"],1)
+                runner.assert_called_once()
+                path=directory/"alternate-binding.json"
+                path.write_text(encode(dict(binding,prior_pack_sha256="0"*64)))
+                with self.assertRaisesRegex(ValueError,"binding changed"):
+                    p.reconcile_probe(root,head,inv,fetch,versions,harness,image,Mock())
+                path.write_text(encode(binding))
+                recovered=p.reconcile_probe(root,head,inv,fetch,versions,harness,image,Mock())
+                self.assertEqual(recovered["checks_passed"],1)
+                self.assertEqual(recovered["test_path"],frontier[0][1])
+                self.assertTrue(recovered["reconciled"])
+                runner.assert_called_once()
