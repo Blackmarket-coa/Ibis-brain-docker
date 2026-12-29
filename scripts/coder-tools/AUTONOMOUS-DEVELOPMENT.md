@@ -767,3 +767,57 @@ No new admission, repair, PR, production or deployment authority follows
 from a native test receipt alone. The scheduler uses the existing bounded
 per-cycle source cache for small pinned blobs. No runtime re-enrollment or
 new image build is needed for this Python-only change.
+
+### BF: unchanged repository helper tests on isolated declaration projections
+
+The #113 live native frontier finished all 23 eligible candidate pairs:
+three real original files passed all 20 observed assertions, zero native
+mismatches, and 20 deferrals. Five older reasons were generic unsupported
+dependency; six were `@medusajs/js-sdk`, six `react-dom/server`, one
+`fs`, one `@medusajs/icons`, and one did not import the exact source.
+Inspection of pinned existing tests showed several SDK-blocked files
+actually test import-independent helpers (for example formatting usage,
+normalizing response shapes, describing channel status). Importing an
+entire SDK/client module would unnecessarily pull in authentication and
+other application infrastructure.
+
+Add a separate, bounded read-only helper-projection lane after the existing
+full-source native candidates. Only a closed current-head original-suite
+dependency deferral without a native execution intent/receipt can qualify.
+Do not reopen original receipts or select prior passes, mismatch, uncertain
+execution, wrong head/image, or unrelated deferrals. Skip known test-side
+filesystem/React server-rendering blockers; any remaining test must import
+only the exact adjacent source and Vitest's ordinary named test functions
+at runtime. Explicit type-only imports may be ignored; no generated tests,
+mocks, alternate assertions, external runtime imports or package additions.
+
+In the existing pinned isolated base Node image, TypeScript 5.9.3 parses
+the original test and entry without resolving or executing repository
+modules. It selects only named exports and their closed local declarations:
+function declarations, const functions and literal const data within
+strict top-level declaration syntax. No dynamic imports, side-effect-only
+imports, mutable or unsupported selected bindings, reexports, ambient
+runtime dependencies, or host/mock identifiers. Check transitive runtime
+references using TypeScript's emitted JS and in-memory symbol resolution;
+reject unresolved or imported values rather than manufacturing substitutes.
+The independent extractor must pass its parser/closure/negative checks
+inside the base image before it can return any repository spans. Host
+reconstructs exact UTF-8 declaration bytes from ordered bounded offsets
+and verifies the request/receipt and projected hash. The unchanged test
+executes under the existing owner-enrolled immutable Vitest image and
+harness; only the projected entry and actual original test are written to
+the disposable sandbox. Save original source/test, extraction intent,
+receipt, spans, derived source, native pack/intent/outcome in a distinct
+evidence namespace. Never reexecute uncertain projection attempts.
+
+This is partial evidence about selected declaration behavior, not proof
+that omitted module initialization/imports are equivalent or that the
+whole original module works. The existing native-suite outcome is preserved.
+Record separate helper-projection counts, including mismatches; do not
+treat them as original-suite failures, automatic audit priorities, red
+regressions, admissions, verified repairs or GitHub/deployment authority.
+Keep current dependency allowlist, source protection, original image and
+enrollment unchanged. Host fixtures verify orchestration and span/identity
+binding; actual parser and runtime qualification is still required in the
+server's pinned containers. The broad integration/SSR/filesystem suites
+remain explicitly deferred; they need a separately engineered runtime.

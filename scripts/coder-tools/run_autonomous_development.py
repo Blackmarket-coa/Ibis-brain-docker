@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime
+from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1204,6 +1204,96 @@ def run_original_suite(ctx,state):
     return None
 
 
+def run_helper_projection(ctx,state):
+    """One derived-source observation, never a whole-original-suite result."""
+    image=getattr(ctx,"original_suite_image",None)
+    if image is None:return None
+    harness=(HERE/"autonomous_original_vitest.mjs").read_bytes()
+    extractor=(HERE/"native_helper_projection.mjs").read_bytes()
+    identity=ctx.head+"-"+digest(harness)[:16]+"-"+image[7:23]+"-"+digest(extractor)[:16]
+    choices=helper_projection.candidate_rows(state,ctx.head,image,harness,ctx.inventory)
+    if not choices:return None
+    root=state/helper_projection.DIRECTORY;private_dir(root)
+    root=root/identity;private_dir(root)
+    # A failed parser/self-test is global to this extractor/image identity.
+    # Do not burn one repository attempt per cycle on an unqualified tool.
+    if (root/"qualification-deferred.json").exists():return None
+    for entry,test,key,prior_pin in choices:
+        directory=root/key
+        if (directory/"summary.json").exists():continue
+        private_dir(directory)
+        started=time.monotonic();checks=passed=0;names=[];projection_pin=None;pack_pin=None
+        source_pin=ctx.inventory[entry]["sha"];test_pin=ctx.inventory[test]["sha"]
+        def close(status,reason):
+            data={"stage":"BF","state":status,"reason":reason[:350],"base_commit":ctx.head,
+                  "path":entry,"test_path":test,"source_blob":source_pin,"test_blob":test_pin,
+                  "image":image,"harness_sha256":digest(harness),"extractor_sha256":digest(extractor),
+                  "prior_original_deferral_sha256":prior_pin,"projection_sha256":projection_pin,
+                  "helper_pack_sha256":pack_pin,"projected_exports":names,
+                  "helper_projection_checks":checks,"helper_projection_checks_passed":passed,
+                  "helper_projection":True,"partial_verification":True,"original_suite":False,
+                  "repository_test_config_used":False,"full_suite":False,"verified_repairs":0,
+                  "proposal_completed":False,"execution_authorized":False,"queue_modified":False,
+                  "github_writes":False,"production_modified":False,"deployment_authorized":False,
+                  "inclusive_seconds":time.monotonic()-started}
+            seal(directory/"summary.json",data);print(encode(data),flush=True);return data
+        def current():
+            ctx.guard.check()
+            require(ctx.source.ref("main")==ctx.head,"helper projection head changed")
+        if any(directory.iterdir()):
+            return close("helper_projection_deferred","uncertain prior projection; never repeat")
+        try:
+            current()
+            def fetch(row):
+                ctx.guard.check()
+                return source_bytes(ctx.source,row,getattr(ctx,"source_cache",None)) if row["size"]<=MAX_SOURCE else ctx.source.blob(row["sha"])
+            source_raw=original_suite.exact(ctx.inventory[entry],fetch,original_suite.MAX_FILE)
+            test_raw=original_suite.exact(ctx.inventory[test],fetch,original_suite.MAX_FILE)
+            _,_,_,versions=original_suite.inputs(ctx.inventory,fetch)
+            request=encode({"entry":entry,"test":test,"source":source_raw.decode()}).encode()
+            frozen(directory/"original-source.ts",source_raw);frozen(directory/"original-test.ts",test_raw)
+            frozen(directory/"projection-request.json",request)
+            analysis_dir=directory/"analysis";private_dir(analysis_dir);frozen(analysis_dir/"test.mjs",extractor)
+            seal(analysis_dir/"intent.json",{"A":digest(request),"B":digest(test_raw),
+                                          "extractor_sha256":digest(extractor),"image":IMAGE})
+            observed=ctx.dependency_reader(analysis_dir,extractor,{"A":request,"B":test_raw})
+            current()
+            projected=helper_projection.validate_receipt(observed,request,test_raw,source_raw,entry,test)
+            seal(analysis_dir/"receipt.json",observed)
+            if projected is None:
+                if observed["reason"] in ("parser_unavailable","selftest"):
+                    seal(root/"qualification-deferred.json",{"reason":observed["reason"],
+                        "extractor_sha256":digest(extractor),"parser_image":IMAGE,
+                        "native_image":image,"base_commit":ctx.head})
+                return close("helper_projection_deferred","projection: "+observed["reason"])
+            require(original_suite.resolve(test,observed["specifier"],ctx.inventory)==entry,
+                    "helper projection original import ambiguous")
+            names=observed["names"];projection_pin=digest(projected)
+            frozen(directory/"projected-source.ts",projected)
+            pack=helper_projection.pack(ctx.head,entry,test,projected,test_raw,observed,versions)
+            raw=encode(pack).encode();pack_pin=digest(raw)
+            runner_dir=directory/"runner";private_dir(runner_dir);frozen(runner_dir/"test.mjs",harness)
+            frozen(runner_dir/"request-pack.json",raw)
+            seal(runner_dir/"execution-intent.json",{"sha256":pack_pin,"image":image,"harness_sha256":digest(harness)})
+            current()
+            result=original_suite.validate_receipt(ctx.original_suite_test(runner_dir,harness,{"A":raw}),raw,pack)
+            current()
+            require(read(directory/"original-source.ts")==source_raw and read(directory/"original-test.ts")==test_raw
+                    and read(directory/"projected-source.ts")==projected and read(runner_dir/"request-pack.json")==raw,
+                    "helper projection evidence changed")
+            seal(runner_dir/"receipt.json",result)
+            checks=len(result["cases"]);passed=sum(c["passed"] for c in result["cases"])
+            status={"suite_passed":"helper_projection_checks_passed","suite_mismatch":"helper_projection_mismatch",
+                    "deferred":"helper_projection_deferred"}[result["state"]]
+            return close(status,"unchanged original tests on exact isolated declaration spans only; not full module or repair"
+                         if checks else result["reason"])
+        except ReadThrottled:raise
+        except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError,subprocess.TimeoutExpired) as exc:
+            ctx.guard.check()
+            return close("helper_projection_deferred",type(exc).__name__+": "+str(exc)[:250])
+    return None
+
+
 def original_mismatch_lead(ctx,state,audits):
     """Rank only real, current, sealed native-test mismatches as audit leads.
 
@@ -1699,7 +1789,7 @@ def main():
             # source inspection regardless of the discovery backlog.
             work=selected[:1]
             audits=audit_candidates(inventory,set(rows),state,head)
-            screens=[];scouts=[];screened_out=0;decomposition_result=None;qualification_result=None;replay_result=None;native_suite_result=None
+            screens=[];scouts=[];screened_out=0;decomposition_result=None;qualification_result=None;replay_result=None;native_suite_result=None;helper_result=None
             # Resume queued and started work first. A bounded observed mismatch
             # can then outrank verification-only/planning or speculative audit.
             active_audit=any((result_root(a["request"])/"started.json").exists()
@@ -1731,10 +1821,12 @@ def main():
             read_only=not work and not active_audit and mismatch is None and native_mismatch is None
             native_suite_result=run_original_suite(ctx,state) if read_only else None
             read_only=read_only and native_suite_result is None
+            helper_result=run_helper_projection(ctx,state) if read_only else None
+            read_only=read_only and helper_result is None
             replay_choice=repository_replay.choose(ctx,rows,result_root) if read_only else None
             qualified_choice=qualification.choose(ctx,rows,result_root) if read_only and replay_choice is None else None
             choice=decomposition_v3.choose(ctx,rows,result_root) if read_only and replay_choice is None and qualified_choice is None else None
-            if native_suite_result is not None:
+            if native_suite_result is not None or helper_result is not None:
                 pass
             elif replay_choice is not None:
                 replay_result=run_repository_replay(ctx,api,replay_choice)
@@ -1808,6 +1900,10 @@ def main():
             "original_suite_checks_passed":native_suite_result["original_suite_checks_passed"] if native_suite_result else 0,
             "original_suite_mismatches":int(native_suite_result is not None and native_suite_result["state"]=="original_suite_mismatch"),
             "original_suite_mismatch_prioritized":int(native_mismatch is not None),
+            "helper_projection_attempts":int(helper_result is not None),
+            "helper_projection_checks":helper_result["helper_projection_checks"] if helper_result else 0,
+            "helper_projection_checks_passed":helper_result["helper_projection_checks_passed"] if helper_result else 0,
+            "helper_projection_mismatches":int(helper_result is not None and helper_result["state"]=="helper_projection_mismatch"),
             "repository_replay_attempts":int(replay_result is not None),
             "repository_replay_checks":replay_result["behavior_checks"] if replay_result else 0,
             "repository_replay_checks_passed":replay_result["behavior_checks_passed"] if replay_result else 0,
