@@ -3313,3 +3313,59 @@ assert.equal(fs.statSync(outside).mode&0o777,0o600);
         self.assertIn("--config.package-import-method=copy",INSTALL)
         self.assertLess(INSTALL.index("qualify_native_layout.mjs prepare"),INSTALL.index("rm -rf"))
         self.assertLess(INSTALL.index("rm -rf"),INSTALL.index("qualify_native_layout.mjs after-cleanup"))
+
+
+class NativePackageMetadataTests(unittest.TestCase):
+    def test_large_generated_export_map_and_bounded_manifest_failures(self):
+        import subprocess
+        script=r"""
+import fs from "node:fs";
+import path from "node:path";
+import assert from "node:assert/strict";
+import {runtime} from "./autonomous_original_vitest.mjs";
+const root=process.argv[1], nm=path.join(root,"node_modules");
+const versions={vitest:"3.2.7",vite:"5.4.21","date-fns":"3.6.0"};
+for(const [name,version] of Object.entries(versions)){
+  const dir=path.join(nm,name);
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,"package.json"),JSON.stringify({name,version}));
+}
+const cli=path.join(nm,"vitest","vitest.mjs");
+fs.writeFileSync(cli,"export {}");
+const file=path.join(nm,"date-fns","package.json");
+const exports=Object.fromEntries(Array.from({length:1000},(_,i)=>[
+  "./localizedExport"+i,{import:{types:"./localizedExport"+i+".d.mts",default:"./localizedExport"+i+".mjs"},
+  require:{types:"./localizedExport"+i+".d.ts",default:"./localizedExport"+i+".js"}}
+]));
+const info={name:"date-fns",version:"3.6.0",exports};
+const valid=JSON.stringify(info);
+assert(Buffer.byteLength(valid)>64000&&Buffer.byteLength(valid)<2**20);
+fs.writeFileSync(file,valid);
+assert.equal(runtime(versions,root).cli,cli);
+fs.writeFileSync(file,JSON.stringify({...info,version:"3.6.1"}));
+assert.throws(()=>runtime(versions,root),/date-fns:version:invalid/);
+fs.writeFileSync(file,JSON.stringify({...info,name:"wrong-name"}));
+assert.throws(()=>runtime(versions,root),/date-fns:version:invalid/);
+fs.writeFileSync(file,"{broken");
+assert.throws(()=>runtime(versions,root),/date-fns:metadata:METADATA_INVALID_JSON/);
+fs.writeFileSync(file,"[]");
+assert.throws(()=>runtime(versions,root),/date-fns:metadata:METADATA_INVALID_SHAPE/);
+fs.writeFileSync(file,JSON.stringify({...info,padding:"x".repeat(2**20)}));
+assert.throws(()=>runtime(versions,root),/date-fns:metadata:METADATA_TOO_LARGE/);
+fs.unlinkSync(file);
+fs.mkdirSync(file);
+assert.throws(()=>runtime(versions,root),/date-fns:metadata:METADATA_NOT_FILE/);
+fs.rmdirSync(file);
+const outside=path.join(root,"outside.json");
+fs.writeFileSync(outside,valid);
+fs.symlinkSync(outside,file);
+assert.throws(()=>runtime(versions,root),/date-fns:metadata:METADATA_OUTSIDE_ROOT/);
+fs.unlinkSync(file);
+fs.writeFileSync(file,valid);
+assert.equal(runtime(versions,root).cli,cli);
+console.log("Generated export map bytes: "+Buffer.byteLength(valid));
+"""
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            result=subprocess.run(["node","--input-type=module","-e",script,str(Path(tmp).resolve())],
+                cwd=Path(__file__).resolve().parent,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr)

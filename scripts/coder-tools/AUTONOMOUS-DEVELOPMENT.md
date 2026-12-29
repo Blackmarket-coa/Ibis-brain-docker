@@ -712,3 +712,28 @@ unique matching-root checks. A local layout fixture and a successful
 installer do not prove Fedora's runtime or original tests now pass. This
 change addresses possible layout/readability issues and localizes any
 remaining rejection, without claiming the original cause was proven.
+
+### BF: bounded package-manifest reader for generated export maps
+
+The owner installed #111 on Fedora: 141 regression tests passed; exact pnpm
+11.28.8 passed policy checks on all 780 lock entries and copied all 69
+packages into the local store. A 9,051-entry layout traversal succeeded.
+The pre-cleanup runtime resolver then failed specifically at
+`date-fns:metadata:invalid`. Earlier generic qualification did not reveal
+this stage. The old per-package JSON size cap was 64,000 bytes; generated
+export maps can legitimately exceed that limit. The live file's byte size
+was not recorded, so the cap explanation remains a hypothesis until the
+next provisioned runtime probe.
+
+Read only regular package-manifest files resolved beneath the selected
+package directory/runner dependency root, with a separate 1 MiB byte cap.
+Reject malformed JSON, non-object/missing name/version metadata, excess
+size, and escaping metadata links using distinct bounded error codes.
+Preserve exact package name and version matching, including the Vite
+package actually resolved by Vitest; no relaxation of test-pack/report
+limits, dependency locks, sandbox, installation, storage or enrollment.
+Regression checks include a >64,000-byte generated export map, wrong
+name/version, invalid JSON, invalid shape, >1 MiB, non-file and escaped
+symlink. These fixture tests do not prove actual native runtime
+qualification; still require pre/post cleanup resolution, nonroot
+networkless candidate probe and actual Vitest smoke on Fedora.
