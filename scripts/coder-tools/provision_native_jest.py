@@ -12,7 +12,7 @@ import tempfile
 import re
 import time
 
-from development_agent import backend_jest as jest, backend_jest_lock as lock, original_suite
+from development_agent import backend_jest as jest, backend_jest_lock as lock, backend_jest_observe as observe, original_suite
 from development_agent.prepared import require
 from development_agent.source_reads import CachedSource, SourceCooldown, ReadThrottled, private_file
 from development_agent.fedora import seal, read, load
@@ -244,13 +244,82 @@ def reconcile_probe(root,head,inventory,fetch,versions,harness,image,current):
     return result
 
 
+
+def prepare_enrollment(root,head,inventory,fetch,versions,harness,record,current):
+    """Seal a proposed enrollment; only root's explicit install enables the worker."""
+    executed=probe_history(root)
+    require(1<=len(executed)<=2,"backend owner qualification history")
+    proof=None;uncertain=[]
+    # Bind a settled alternate to exactly the original uncertain intent and
+    # the bounded alternate frontier; no credit from a substituted receipt.
+    alternate=[p for p in executed if "-alternate-" in p.name]
+    if len(executed)==2:
+        require(len(alternate)==1,"backend alternate qualification history")
+        original=next(p for p in executed if p!=alternate[0])
+        require(not (original/"receipt.json").exists() and not (original/"receipt.json").is_symlink(),
+                "original receipt already exists; alternate history inconsistent")
+        prior,old_raw=bound_execution(original,head,inventory,fetch,versions,harness,record["image"])
+        pairs=jest.candidates(inventory);index=pairs.index((prior["entry"],prior["test"]))
+        require(index<5,"original probe outside initial bounded frontier")
+        excluded=(prior["entry"],prior["test"])
+        frontier=[pair for pair in pairs[index+1:index+6] if not set(pair)&set(excluded)]
+        binding={"prior_directory":original.name,"prior_intent_sha256":digest(read(original/"execution-intent.json")),
+                 "prior_pack_sha256":digest(old_raw),"excluded":list(excluded),
+                 "frontier":[list(pair) for pair in frontier],"image":record["image"],"head":head}
+        private_file(alternate[0]/"alternate-binding.json")
+        require(load(alternate[0]/"alternate-binding.json")==binding,"alternate enrollment binding changed")
+        next_pack,_=bound_execution(alternate[0],head,inventory,fetch,versions,harness,record["image"])
+        require((next_pack["entry"],next_pack["test"]) in frontier and not set(next_pack["files"])&set(excluded),
+                "alternate enrollment scope overlaps prior execution")
+    else:
+        require(not alternate,"alternate enrollment lacks original intent")
+    for directory in executed:
+        pack,raw=bound_execution(directory,head,inventory,fetch,versions,harness,record["image"])
+        if not alternate:
+            require((pack["entry"],pack["test"]) in jest.candidates(inventory)[:5],
+                    "owner qualification outside initial bounded frontier")
+        intent=load(directory/"execution-intent.json")
+        receipt_path=directory/"receipt.json"
+        if not receipt_path.exists() and not receipt_path.is_symlink():
+            uncertain.append({"pack":pack,"intent":intent})
+            continue
+        private_file(receipt_path)
+        receipt=original_suite.validate_receipt(load(receipt_path),raw,pack)
+        require(receipt["state"]=="suite_passed" and proof is None,"passing owner repository test required")
+        summary_path=directory/"reconciliation.json"
+        if not summary_path.exists() and not summary_path.is_symlink():summary_path=directory/"summary.json"
+        private_file(summary_path);summary=load(summary_path)
+        require(all(summary.get(k)==v for k,v in {
+            "state":"backend_jest_repository_probe_passed","attempted":1,"base_commit":head,
+            "image":record["image"],"harness_sha256":digest(harness),
+            "path":pack["entry"],"test_path":pack["test"],"checks":len(receipt["cases"]),
+            "checks_passed":len(receipt["cases"]),"full_suite":False,"verified_repairs":0,
+            "github_writes":False,"production_modified":False,"deployment_authorized":False}.items()),
+            "backend owner qualification outcome binding")
+        if summary_path.name=="reconciliation.json":
+            require(summary.get("reconciled") is True and summary.get("receipt_sha256")==digest(read(receipt_path))
+                    and summary.get("execution_intent_sha256")==digest(read(directory/"execution-intent.json")),
+                    "backend owner reconciliation binding")
+        proof={"pack":pack,"intent":intent,"receipt":receipt}
+    require(proof is not None,"no settled passing original backend test")
+    value={"schema":observe.SCHEMA,"candidate":record,"qualification":proof,"uncertain":uncertain}
+    observe.validate_enrollment(value,head,inventory,IMAGE,harness)
+    current()
+    path=root/"worker-enrollment.json";frozen(path,encode(value).encode())
+    print(encode({"stage":"BF","state":"backend_worker_enrollment_ready","base_commit":head,
+                  "image":record["image"],"enrollment_sha256":digest(read(path)),
+                  "qualification_checks":len(proof["receipt"]["cases"]),"uncertain_excluded":len(uncertain),
+                  "enrollment_authorized":False,"verified_repairs":0,"github_writes":False,
+                  "production_modified":False,"deployment_authorized":False}),flush=True)
+    print("Owner enrollment proposal: "+str(path),flush=True)
+
 def main():
     import sys
     os.umask(0o077)
     require(os.getuid()!=0,"run as non-root IBIS operator")
     args=sys.argv[1:]
-    resume=len(args)==2 and args[0] in ("--owner-resume","--owner-alternate","--owner-reconcile")
-    require(resume or args in (["--owner-prepare"],["--owner-build"]),"explicit owner prepare/build/resume/alternate/reconcile required")
+    resume=len(args)==2 and args[0] in ("--owner-resume","--owner-alternate","--owner-reconcile","--owner-enrollment-prepare")
+    require(resume or args in (["--owner-prepare"],["--owner-build"]),"explicit owner prepare/build/resume/alternate/reconcile/enrollment-prepare required")
     base=(Path.home()/"llm-benchmark.r4fQz399").resolve(strict=True)
     state=base/"development-autonomous";private_dir(state)
     with (state/"controller.lock").open("a") as lease,(base/"fbm-coder-19/worker.lock").open("rb") as old:
@@ -286,6 +355,10 @@ def main():
                     and info[0]["Config"].get("WorkingDir")==jest.PROJECT_ROOT
                     and not info[0]["Config"].get("Volumes"),"unsafe or unavailable backend candidate image")
             print("Continuing repository qualification with existing image: "+image,flush=True)
+            if args[0]=="--owner-enrollment-prepare":
+                prepare_enrollment(root,head,inventory,fetch,versions,harness,receipt,current)
+                guard.check();free_floor(base,docker_root,MIN_FINAL)
+                return 0
             if args[0]=="--owner-reconcile":
                 summary=reconcile_probe(root,head,inventory,fetch,versions,harness,image,current)
             elif args[0]=="--owner-alternate":

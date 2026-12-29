@@ -919,3 +919,57 @@ completed independent receipt (including exact alternate binding if used)
 and fresh main head, then seals a separate reconciliation record without
 any test execution. Neither mode grants worker enrollment or automatic
 scheduling, nor changes the existing guard or source scope.
+
+### BF: owner-enrolled original backend Jest observations
+
+A successful native smoke test alone does not enable this lane. After an
+unchanged original backend unit test passes under the isolated Jest/SWC
+runtime, the operator can prepare an enrollment without rebuilding the image:
+
+```sh
+python3 -B provision_native_jest.py --owner-enrollment-prepare <candidate-directory-name>
+```
+
+Run as the existing non-root IBIS operator while holding the normal exclusive
+worker window (stop timer, let active service finish). The command revalidates
+the pinned FBM head, exact projected lock/manifest/workspace, immutable image,
+native harness, smoke receipt, and settled original repository receipt. It
+writes `worker-enrollment.json` in the existing private candidate directory
+and prints its digest. If the owner used an alternate, its prior uncertain
+execution and bounded alternate binding must still match. The interrupted
+original is excluded rather than reset or credited.
+
+Inspect the proposal and explicitly install the exact file as root:
+
+```sh
+sudo install -o root -g root -m 0644 <candidate-directory>/worker-enrollment.json /etc/ibis-native-jest.json
+```
+
+There is no automatic approval or installation. The worker revalidates this
+root-owned, non-writable, non-symlink approval against the current FBM head,
+pinned input blobs, harness, exact dependency identities and receipts. An
+absent or invalid enrollment leaves backend-native observation disabled;
+head or harness changes require a fresh owner qualification. No production
+container, repository configuration, network-enabled test execution or package
+installation is introduced by this lane.
+
+The worker considers a deterministic frontier of at most 32 original backend
+source/test pairs per enrolled head/image/harness, excluding owner qualification
+and uncertain prior source/test paths (including closure overlap). After
+queued/started work and observed failure leads, at most one fresh eligible
+original test or durable settlement runs per cycle in the existing isolated
+container. Unsupported mocks/host dependencies, excessive closures and
+unqualified imports fail closed. The worker persists an execution intent
+before invoking the runner, saves the independently validated receipt before a
+fresh live-head check, and never repeats a receipt-less uncertain execution.
+A saved receipt can be settled on a subsequent eligible cycle after cooldown.
+
+New metrics are `backend_original_suite_attempts`, `backend_original_checks`,
+`backend_original_checks_passed`, `backend_original_mismatches`, and
+`backend_original_mismatch_prioritized`. A validated mismatch can only rank
+an already eligible, exact-source audit; it is not a repair, queue admission,
+red test, owner approval or proof of a complete backend suite. All ordinary
+model-authored red/preserve checks, patch constraints, review, and admission
+gates remain unchanged. Backend native regression controls on candidate patches
+are separate future work. Passing these original tests does not increase
+`verified_repairs`.

@@ -4139,3 +4139,138 @@ class BackendJestAlternateTests(unittest.TestCase):
                 self.assertEqual(recovered["test_path"],frontier[0][1])
                 self.assertTrue(recovered["reconciled"])
                 runner.assert_called_once()
+
+
+class BackendJestObservationTests(unittest.TestCase):
+    def fixture(self):
+        import provision_native_jest as p
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        head,image,harness,versions,inv,fetch=BackendJestAlternateTests().fixture()
+        for name in p.lock.SOURCE_FILES:
+            inv[p.lock.PROJECT+"/"+name]={"type":"blob","mode":"100644","sha":blob_sha(name.encode())}
+        def receipt(pack,state,cases):
+            return {"hashes":{"A":digest(encode(pack).encode())},"state":state,"reason":"fixture",
+                    "versions":versions,"cases":[{"id":str(i+1)*64,"passed":x} for i,x in enumerate(cases)]}
+        record={"schema":1,"image":image,"base_image":p.IMAGE,"head":head,"source_blobs":p.jest.pins(inv),
+                "projected_manifest_sha256":"c"*64,"projected_lock_sha256":"d"*64,
+                "workspace_sha256":"e"*64,"harness_sha256":digest(harness),"versions":versions,
+                "package_manager":{"version":p.lock.MANAGER,"integrity":"sha512-AAAA=="},
+                "probe":receipt({"mode":"probe","versions":versions},"runtime_ready",[]),
+                "smoke":receipt(p.jest.smoke_pack(head,versions),"suite_passed",[True,True])}
+        pairs=p.jest.candidates(inv)
+        def proof(pair):
+            pack=p.jest.collect(head,*pair,inv,fetch,versions)
+            return {"pack":pack,"intent":{"sha256":digest(encode(pack).encode()),
+                    "image":image,"harness_sha256":digest(harness)}}
+        prior=proof(pairs[0]);passed=proof(pairs[1]);passed["receipt"]=receipt(passed["pack"],"suite_passed",[True])
+        approval={"schema":1,"candidate":record,"qualification":passed,"uncertain":[prior]}
+        ctx=SimpleNamespace(head=head,inventory=inv,guard=Mock(),
+                            source=SimpleNamespace(blob=lambda sha:fetch(next(r for r in inv.values() if r["sha"]==sha))))
+        return ctx,approval,harness,fetch,pairs,receipt
+
+    def test_enrollment_requires_passed_bound_repository_receipt_and_root_file(self):
+        import copy
+        import provision_native_jest as p
+        from development_agent.fedora import seal
+        ctx,approval,harness,_,pairs,_=self.fixture()
+        validate=lambda x:p.observe.validate_enrollment(x,ctx.head,ctx.inventory,p.IMAGE,harness)
+        self.assertEqual(validate(approval),approval)
+        self.assertEqual(p.observe.frontier(ctx.inventory,approval),pairs[2:])
+        for change in ("receipt","intent","head","overlap","bytes"):
+            bad=copy.deepcopy(approval)
+            if change=="receipt":bad["qualification"]["receipt"]["cases"][0]["passed"]=False
+            elif change=="intent":bad["qualification"]["intent"]["sha256"]="0"*64
+            elif change=="head":bad["candidate"]["head"]="b"*40
+            elif change=="overlap":bad["uncertain"]=[{k:v for k,v in bad["qualification"].items() if k!="receipt"}]
+            else:bad["qualification"]["pack"]["files"][pairs[1][0]]["source"]+=" "
+            with self.assertRaises((ValueError,RuntimeError)):validate(bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"approval.json"
+            self.assertIsNone(p.observe.approved(ctx.head,ctx.inventory,p.IMAGE,harness,path))
+            seal(path,approval);path.chmod(0o666)
+            with self.assertRaisesRegex(ValueError,"root-owned"):
+                p.observe.approved(ctx.head,ctx.inventory,p.IMAGE,harness,path)
+
+    def test_native_mismatch_is_observation_only_and_prioritizes_exact_audit(self):
+        import provision_native_jest as p
+        from unittest.mock import Mock
+        ctx,approval,harness,fetch,pairs,receipt=self.fixture()
+        entry,test=pairs[2];pack=p.jest.collect(ctx.head,entry,test,ctx.inventory,fetch,approval["candidate"]["versions"])
+        runner=Mock(return_value=receipt(pack,"suite_mismatch",[True,False]))
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            result=p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+            self.assertEqual(result["state"],"backend_original_suite_mismatch")
+            self.assertEqual((result["backend_original_checks_passed"],result["backend_original_checks"]),(1,2))
+            self.assertEqual(result["verified_repairs"],0)
+            self.assertFalse(result["queue_modified"])
+            runner.assert_called_once()
+            audit={"request":"fixture","evidence":{"path":entry,"blob":ctx.inventory[entry]["sha"]}}
+            self.assertEqual(p.observe.mismatch_lead(ctx,state,approval,harness,[audit]),audit)
+            self.assertIsNone(p.observe.mismatch_lead(ctx,state,approval,harness,[{"evidence":{"path":entry,"blob":"f"*40}}]))
+            self.assertIsNone(p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir))
+            runner.assert_called_once()
+            root=p.observe.location(state,ctx.head,approval["candidate"]["image"],harness)
+            summary=next(root.glob("*/summary.json"))
+            summary.write_text(encode(dict(result,backend_original_checks=3)))
+            self.assertIsNone(p.observe.mismatch_lead(ctx,state,approval,harness,[audit]))
+
+    def test_throttled_settlement_never_repeats_runner(self):
+        import provision_native_jest as p
+        from development_agent.source_reads import ReadThrottled
+        from unittest.mock import Mock
+        ctx,approval,harness,fetch,pairs,receipt=self.fixture()
+        pack=p.jest.collect(ctx.head,*pairs[2],ctx.inventory,fetch,approval["candidate"]["versions"])
+        runner=Mock(return_value=receipt(pack,"suite_passed",[True,True]))
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            with self.assertRaises(ReadThrottled):
+                p.observe.poll(ctx,state,approval,harness,runner,Mock(side_effect=[None,ReadThrottled(123,403)]),p.private_dir)
+            root=p.observe.location(state,ctx.head,approval["candidate"]["image"],harness)
+            self.assertEqual(len(list(root.glob("*/receipt.json"))),1)
+            self.assertFalse(list(root.glob("*/summary.json")))
+            result=p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+            self.assertEqual(result["state"],"backend_original_suite_passed")
+            self.assertEqual(result["backend_original_checks_passed"],2)
+            runner.assert_called_once()
+
+    def test_uncertain_automatic_execution_not_repeated(self):
+        import provision_native_jest as p
+        from unittest.mock import Mock
+        ctx,approval,harness,fetch,pairs,receipt=self.fixture()
+        runner=Mock(side_effect=KeyboardInterrupt)
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            with self.assertRaises(KeyboardInterrupt):
+                p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+            root=p.observe.location(state,ctx.head,approval["candidate"]["image"],harness)
+            self.assertEqual(len(list(root.glob("*/execution-intent.json"))),1)
+            self.assertFalse(list(root.glob("*/receipt.json")))
+            result=p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+            self.assertEqual(result["state"],"backend_original_suite_deferred")
+            self.assertIn("never repeat",result["reason"])
+            runner.assert_called_once()
+
+    def test_prepare_owner_enrollment_from_actual_alternate_history(self):
+        import provision_native_jest as p
+        from development_agent.fedora import seal,load
+        from unittest.mock import Mock,patch
+        ctx,approval,harness,fetch,pairs,receipt=self.fixture()
+        img=approval["candidate"]["image"];versions=approval["candidate"]["versions"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            original,pack,raw=BackendJestAlternateTests().original(root,ctx.head,img,harness,versions,ctx.inventory,fetch)
+            d,frontier,excluded,binding=p.alternate_plan(root,ctx.head,ctx.inventory,fetch,versions,harness,img)
+            d.mkdir(mode=0o700);seal(d/"alternate-binding.json",binding)
+            next_pack=p.jest.collect(ctx.head,*frontier[0],ctx.inventory,fetch,versions)
+            with patch.object(p,"NodeImageChecks") as runner:
+                runner.return_value.return_value=receipt(next_pack,"suite_passed",[True])
+                result=p.repository_probe(root,ctx.head,ctx.inventory,fetch,versions,harness,img,Mock(),
+                                          directory=d,frontier=frontier,excluded=excluded)
+                self.assertEqual(result["checks_passed"],1)
+            p.prepare_enrollment(root,ctx.head,ctx.inventory,fetch,versions,harness,approval["candidate"],Mock())
+            self.assertEqual(load(root/"worker-enrollment.json"),approval)
+            (d/"alternate-binding.json").write_text(encode(dict(binding,prior_pack_sha256="0"*64)))
+            with self.assertRaisesRegex(ValueError,"binding changed"):
+                p.prepare_enrollment(root,ctx.head,ctx.inventory,fetch,versions,harness,approval["candidate"],Mock())

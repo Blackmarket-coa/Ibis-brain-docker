@@ -25,7 +25,7 @@ from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
 from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection, native_controls
-from development_agent import ci_intake
+from development_agent import ci_intake, backend_jest_observe as backend_observe
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1778,6 +1778,28 @@ def main():
                 require(native_runtime.approved_image(inventory,IMAGE,selected)==native_image,"native image approval changed")
                 return NodeImageChecks(root,native_image,digest(selected))(snapshot)
             ctx.original_suite_test=original_check
+        backend_harness=(HERE/"autonomous_original_jest.mjs").read_bytes()
+        try:
+            backend_approval=backend_observe.approved(head,inventory,IMAGE,backend_harness)
+        except (RuntimeError,ValueError,KeyError,TypeError,OSError,AttributeError) as exc:
+            print(encode({"stage":"BF","state":"backend_original_enrollment_deferred",
+                          "reason":type(exc).__name__+": "+str(exc)[:200],"verified_repairs":0,
+                          "github_writes":False,"production_modified":False,"deployment_authorized":False}),flush=True)
+            backend_approval=None
+        def backend_approval_check():
+            guard.check()
+            require(backend_approval is not None and
+                    backend_observe.approved(head,inventory,IMAGE,backend_harness)==backend_approval,
+                    "backend owner enrollment changed")
+        def backend_current():
+            backend_approval_check()
+            require(source.ref("main")==head,"backend observation source head changed")
+        def backend_check(root,selected,snapshot):
+            require(selected==backend_harness,"backend native harness changed")
+            backend_approval_check()
+            result=NodeImageChecks(root,backend_approval["candidate"]["image"],digest(selected))(snapshot)
+            backend_approval_check()
+            return result
         rows=queue_rows(owner.database);selected=[];triaged=0;resolved={}
         # New evidence namespace, not a reset. An old admission must be
         # reconciled with its original immutable harness, never rebound here.
@@ -1832,7 +1854,7 @@ def main():
             # can then outrank verification-only/planning or speculative audit.
             active_audit=any((result_root(a["request"])/"started.json").exists()
                              or (result_root(a["request"])/"plan.json").exists() for a in audits[:SCREEN_BATCH])
-            fallback=audits[0] if audits else None;mismatch=None;native_mismatch=None
+            fallback=audits[0] if audits else None;mismatch=None;native_mismatch=None;backend_mismatch=None
             ci_lead=None;ci_result=None
             if not work and not active_audit and audits:
                 native_mismatch=original_mismatch_lead(ctx,state,audits)
@@ -1842,7 +1864,16 @@ def main():
                          "request":native_mismatch["request"],"path":native_mismatch["evidence"]["path"],
                          "base_commit":head,"verified_repairs":0,"deployment_authorized":False,
                          "production_modified":False,"github_writes":False,"queue_modified":False}),flush=True)
-            if not work and audits and native_mismatch is None:
+            if not work and not active_audit and audits and native_mismatch is None:
+                backend_mismatch=backend_observe.mismatch_lead(ctx,state,backend_approval,backend_harness,audits)
+                if backend_mismatch is not None:
+                    backend_current()
+                    fallback=backend_mismatch
+                    print(encode({"stage":"BF","state":"backend_original_suite_mismatch_prioritized",
+                         "request":backend_mismatch["request"],"path":backend_mismatch["evidence"]["path"],
+                         "base_commit":head,"verified_repairs":0,"deployment_authorized":False,
+                         "production_modified":False,"github_writes":False,"queue_modified":False}),flush=True)
+            if not work and audits and native_mismatch is None and backend_mismatch is None:
                 fallback,screens=prescreen_audits(ctx,audits,result_root)
                 if not active_audit:
                     mismatch,scouts=scout_audits(ctx,screens,result_root)
@@ -1857,7 +1888,7 @@ def main():
                     request=excluded["request"];root=result_root(request)
                     summary(root,request,"audit_screened_out","Only primitive literal exports found; current BF harness requires callable exports. No defect conclusion.",elapsed,False,excluded)
                     screened_out+=1
-            if not work and not active_audit and mismatch is None and native_mismatch is None:
+            if not work and not active_audit and mismatch is None and native_mismatch is None and backend_mismatch is None:
                 closed={a["request"] for a,h,_,_ in screens if h["classification"]=="literal_only"}
                 ci_lead,ci_result=ci_intake.poll(ctx,api,rows,state,
                     [a for a in audits if a["request"] not in closed],private_dir)
@@ -1868,7 +1899,10 @@ def main():
                           "request":ci_lead["request"],"path":ci_lead["evidence"]["path"],
                           "base_commit":head,"verified_repairs":0,"github_writes":False,
                           "queue_modified":False,"production_modified":False,"deployment_authorized":False}),flush=True)
-            read_only=not work and not active_audit and mismatch is None and native_mismatch is None and ci_lead is None
+            read_only=not work and not active_audit and mismatch is None and native_mismatch is None and backend_mismatch is None and ci_lead is None
+            backend_result=backend_observe.poll(ctx,state,backend_approval,backend_harness,
+                                                backend_check,backend_current,private_dir) if read_only else None
+            read_only=read_only and backend_result is None
             native_suite_result=run_original_suite(ctx,state) if read_only else None
             read_only=read_only and native_suite_result is None
             helper_result=run_helper_projection(ctx,state) if read_only else None
@@ -1876,7 +1910,7 @@ def main():
             replay_choice=repository_replay.choose(ctx,rows,result_root) if read_only else None
             qualified_choice=qualification.choose(ctx,rows,result_root) if read_only and replay_choice is None else None
             choice=decomposition_v3.choose(ctx,rows,result_root) if read_only and replay_choice is None and qualified_choice is None else None
-            if native_suite_result is not None or helper_result is not None:
+            if backend_result is not None or native_suite_result is not None or helper_result is not None:
                 pass
             elif replay_choice is not None:
                 replay_result=run_repository_replay(ctx,api,replay_choice)
@@ -1948,6 +1982,11 @@ def main():
             "ci_intake_current_failures":sum(x["state"]=="current_failure" for x in ci_result["observations"]) if ci_result else 0,
             "ci_intake_annotation_leads":len(ci_result["leads"]) if ci_result else 0,
             "ci_intake_annotation_prioritized":int(ci_lead is not None),
+            "backend_original_suite_attempts":int(backend_result is not None),
+            "backend_original_checks":backend_result["backend_original_checks"] if backend_result else 0,
+            "backend_original_checks_passed":backend_result["backend_original_checks_passed"] if backend_result else 0,
+            "backend_original_mismatches":int(backend_result is not None and backend_result["state"]=="backend_original_suite_mismatch"),
+            "backend_original_mismatch_prioritized":int(backend_mismatch is not None),
             "original_suite_attempts":int(native_suite_result is not None),
             "original_suite_runtime_ready":int(native_suite_result is not None and native_suite_result["original_suite_runtime_ready"]),
             "original_suite_checks":native_suite_result["original_suite_checks"] if native_suite_result else 0,
