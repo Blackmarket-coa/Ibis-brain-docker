@@ -3252,3 +3252,64 @@ assert.throws(()=>extractTar(tar.subarray(0,512),path.join(root,"truncated")));
             result=subprocess.run(["node","--input-type=module","-e",script,tmp],
                 cwd=Path(__file__).resolve().parent,capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stderr)
+
+
+class NativeLayoutQualificationTests(unittest.TestCase):
+    def test_native_layout_and_precise_version_resolution_guards(self):
+        import subprocess
+        script=r"""
+import fs from "node:fs";
+import path from "node:path";
+import assert from "node:assert/strict";
+import {runtime} from "./autonomous_original_vitest.mjs";
+import {prepareLayout} from "./qualify_native_layout.mjs";
+const root=process.argv[1], nm=path.join(root,"node_modules"), store=path.join(nm,".pnpm");
+const versions={vitest:"3.2.7",vite:"5.4.21","@tanstack/react-query":"5.64.2"};
+const dirs={};
+for(const [name,version] of Object.entries(versions)){
+  const parent=path.join(store,name.replace("/","+")+"@"+version,"node_modules");
+  const dir=path.join(parent,name);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(dir,"package.json"),JSON.stringify({name,version}),{mode:0o600});
+  const link=path.join(nm,name);
+  fs.mkdirSync(path.dirname(link),{recursive:true});
+  fs.symlinkSync(path.relative(path.dirname(link),dir),link,"dir");
+  dirs[name]=dir;
+}
+const cli=path.join(dirs.vitest,"vitest.mjs");
+fs.writeFileSync(cli,"export {}",{mode:0o700});
+const viteLink=path.join(path.dirname(dirs.vitest),"vite");
+fs.mkdirSync(viteLink);
+fs.writeFileSync(path.join(viteLink,"package.json"),JSON.stringify({name:"vite",version:"0.0.0"}));
+assert.throws(()=>runtime(versions,root),/vitest:vite-metadata:invalid/);
+fs.rmSync(viteLink,{recursive:true});
+fs.symlinkSync(path.relative(path.dirname(viteLink),dirs.vite),viteLink,"dir");
+assert(prepareLayout(root)>5);
+assert.equal(fs.statSync(root).mode&0o777,0o755);
+assert.equal(fs.statSync(path.join(dirs.vite,"package.json")).mode&0o777,0o644);
+assert.equal(fs.statSync(cli).mode&0o777,0o755);
+assert.equal(runtime(versions,root).cli,cli);
+// A different direct version remains rejected, with a fixed diagnostic.
+const file=path.join(dirs["@tanstack/react-query"],"package.json");
+fs.writeFileSync(file,JSON.stringify({name:"@tanstack/react-query",version:"0.0.0"}));
+assert.throws(()=>runtime(versions,root),/@tanstack\/react-query:version:invalid/);
+fs.writeFileSync(file,JSON.stringify({name:"@tanstack/react-query",version:versions["@tanstack/react-query"]}));
+assert.equal(runtime(versions,root).cli,cli);
+const outside=path.join(root,"outside");
+fs.writeFileSync(outside,"fixed",{mode:0o600});
+fs.symlinkSync(outside,path.join(nm,"outside"));
+assert.throws(()=>prepareLayout(root),/native link outside/);
+assert.equal(fs.statSync(outside).mode&0o777,0o600);
+"""
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            result=subprocess.run(["node","--input-type=module","-e",script,str(Path(tmp).resolve())],
+                cwd=Path(__file__).resolve().parent,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_local_native_layout_checked_before_and_after_cleanup(self):
+        from provision_native_vitest import INSTALL
+        self.assertIn("--config.node-linker=isolated",INSTALL)
+        self.assertIn("--config.enable-global-virtual-store=false",INSTALL)
+        self.assertIn("--config.package-import-method=copy",INSTALL)
+        self.assertLess(INSTALL.index("qualify_native_layout.mjs prepare"),INSTALL.index("rm -rf"))
+        self.assertLess(INSTALL.index("rm -rf"),INSTALL.index("qualify_native_layout.mjs after-cleanup"))

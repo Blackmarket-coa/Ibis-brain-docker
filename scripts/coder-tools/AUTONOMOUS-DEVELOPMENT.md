@@ -685,3 +685,30 @@ manager fallback, autonomous provisioning, production access, or weakened
 enrollment checks. Local archive regressions do not establish that the exact
 release was downloaded or that Fedora's native runner was provisioned; the
 owner must still qualify the real candidate and actual smoke test.
+
+### BF: portable native dependency layout and bounded runtime diagnostics
+
+The Node-only bootstrap succeeded on Fedora: exact pnpm 11.28.8 passed all
+780 source lockfile policy entries and installed 69 packages, including the
+eight exact direct runtime versions. The separate candidate probe deferred
+with a generic runtime-unavailable reason; the exact failing filesystem or
+resolver step was not recorded. No candidate was enrolled.
+
+Force a local isolated virtual store and copy package files rather than
+relying on clone/link behavior. During the explicit disposable build, verify
+the dedicated project location, traverse only the local node_modules tree
+with a bounded inventory, reject escaping links/special files, and make
+public dependency files readable/traversable by the unprivileged test user
+without following links for permission changes. Never normalize production
+or original base image application paths. Check the unchanged manifest,
+lock and workspace; run the same pinned runtime resolver against the
+actual dependency tree both before and after removing temporary stores.
+Seal layout helper, version inputs and harness digests in the build intent.
+
+The separate immutable image still must pass the original networkless
+non-root probe and actual Vitest smoke. Report only bounded stage labels
+and known filesystem/resolver failure codes; keep all exact-version and
+unique matching-root checks. A local layout fixture and a successful
+installer do not prove Fedora's runtime or original tests now pass. This
+change addresses possible layout/readability issues and localizes any
+remaining rejection, without claiming the original cause was proven.

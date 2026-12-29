@@ -32,29 +32,49 @@ export function runtime(versions, depRoot) {
   need(Object.keys(versions).every(k=>packages.has(k)&&/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(versions[k]))
        && versions.vitest&&versions.vite,"invalid locked version set");
   const matches=new Map();
+  let selectedFailure="root:missing";
+  // The only exported failure details are bounded stage labels and known
+  // filesystem/resolver codes. Never echo raw paths, metadata or exceptions.
+  const safeCode=e=>["ENOENT","EACCES","EPERM","ENOTDIR","ELOOP",
+    "ERR_PACKAGE_PATH_NOT_EXPORTED","MODULE_NOT_FOUND"].includes(e?.code)?e.code:"invalid";
   for (const root of roots(depRoot)) {
+    let stage="node_modules";
     try {
       const nm=fs.realpathSync(path.join(root,"node_modules"));
+      stage="root-location";
       need(!beneath(nm,"/tmp")&&!beneath(nm,"/lab"),"dependency root must be read-only image");
       const dirs={};
       for (const [name,version] of Object.entries(versions)) {
+        stage=name+":path";
         const dir=fs.realpathSync(path.join(nm,name));
+        stage=name+":location";
         need(beneath(dir,nm),"dependency outside selected image node_modules");
+        stage=name+":metadata";
         const info=jsonFile(path.join(dir,"package.json"),64000);
+        stage=name+":version";
         need(info.name===name&&info.version===version,"locked dependency version mismatch");
         dirs[name]=dir;
       }
+      stage="vitest:entrypoint";
       const cli=fs.realpathSync(path.join(dirs.vitest,"vitest.mjs"));
       need(beneath(cli,dirs.vitest),"invalid Vitest entrypoint");
       // Check the actual Vite package resolved from the selected runner, not
       // merely an unrelated Vite entry at the image root.
+      stage="vitest:vite-resolution";
       const vite=fs.realpathSync(createRequire(cli).resolve("vite/package.json"));
+      stage="vitest:vite-metadata";
       need(beneath(vite,nm)&&jsonFile(vite,64000).version===versions.vite,
            "Vitest-resolved Vite version mismatch");
       matches.set(nm,{nm,dirs,cli});
-    } catch { /* No matching local runtime at this fixed candidate root. */ }
+    } catch(e) {
+      if(root===depRoot) selectedFailure=stage+":"+safeCode(e);
+    }
   }
-  need(matches.size===1,"exact unambiguous locked Vitest runtime unavailable");
+  if(matches.size!==1){
+    const failure=matches.size?"ambiguous roots":selectedFailure;
+    const error=Error("locked Vitest runtime unavailable: "+failure);
+    error.code="IBIS_RUNTIME_UNAVAILABLE";throw error;
+  }
   return [...matches.values()][0];
 }
 
@@ -201,7 +221,7 @@ function main(){
     // Report only harness-controlled reasons, not arbitrary repository/runtime
     // messages or raw stdout/stderr. No test count is valid on deferral.
     reason="original suite unavailable, unsupported, or incomplete";
-    if(e?.message==="exact unambiguous locked Vitest runtime unavailable") reason=e.message;
+    if(e?.code==="IBIS_RUNTIME_UNAVAILABLE") reason=e.message;
     if(e?.message==="pinned AST parser unavailable") reason=e.message;
     state="deferred";cases=[];
   }
