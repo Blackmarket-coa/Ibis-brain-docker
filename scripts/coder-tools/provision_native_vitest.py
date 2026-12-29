@@ -38,6 +38,9 @@ node /ibis-build/qualify_native_layout.mjs prepare
 rm -rf /tmp/ibis-pnpm /tmp/ibis-pnpm-store /tmp/ibis-npm-cache "$HOME"
 node /ibis-build/qualify_native_layout.mjs after-cleanup
 '''
+BACKEND_INSTALL=INSTALL.replace("/ibis-native-vendor","/ibis-native-backend-jest").replace(
+    "node /ibis-build/bootstrap_native_pnpm.mjs\n","node /ibis-build/bootstrap_native_pnpm.mjs /ibis-native-backend-jest\n").replace(
+    "qualify_native_layout.mjs ","qualify_native_jest_layout.mjs ")
 GIB=2**30
 MIN_START=int(48.75*GIB)
 MIN_BUILD=int(48.30*GIB)
@@ -69,20 +72,29 @@ def free_floor(base,docker_root,minimum):
             "insufficient free storage for native image; preserve 48 GiB worker floor")
 
 
-def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,versions):
+def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,versions,*,backend=False):
     """Only the explicit owner script can reach this networked install."""
+    from development_agent import backend_jest
+    runtime=backend_jest if backend else nr
+    installer=BACKEND_INSTALL if backend else INSTALL
+    harness_name="autonomous_original_jest.mjs" if backend else "autonomous_original_vitest.mjs"
+    project=runtime.PROJECT_ROOT
+    start_floor=50*GIB if backend else MIN_START
     docker_root=Path(command(["docker","info","--format","{{.DockerRootDir}}"]))
     require(docker_root.is_absolute(),"Docker storage path")
-    free_floor(base,docker_root,MIN_START)
+    free_floor(base,docker_root,start_floor)
     guard.check()
     inputs=root/"build-inputs";private_dir(inputs)
     bootstrap=(HERE/"bootstrap_native_pnpm.mjs").read_bytes()
     layout=(HERE/"qualify_native_layout.mjs").read_bytes()
     version_bytes=encode(versions).encode()
-    for name,data in (("package.json",manifest),("pnpm-lock.yaml",lock),("pnpm-workspace.yaml",workspace),
-                      ("install.sh",INSTALL.encode()),("bootstrap_native_pnpm.mjs",bootstrap),
-                      ("qualify_native_layout.mjs",layout),("autonomous_original_vitest.mjs",harness),
-                      ("runtime-versions.json",version_bytes)):
+    build_files=[("package.json",manifest),("pnpm-lock.yaml",lock),("pnpm-workspace.yaml",workspace),
+                 ("install.sh",installer.encode()),("bootstrap_native_pnpm.mjs",bootstrap),
+                 ("qualify_native_layout.mjs",layout),(harness_name,harness),("runtime-versions.json",version_bytes)]
+    if backend:
+        build_files.extend((name,(HERE/name).read_bytes()) for name in
+                           ("autonomous_original_vitest.mjs","qualify_native_jest_layout.mjs"))
+    for name,data in build_files:
         frozen(inputs/name,data)
         # Private parent protects host contents; the capability-dropped
         # container root needs read-only access to these public build inputs.
@@ -93,15 +105,16 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
     # other than its own test pack.
     info=json.loads(command(["docker","image","inspect",IMAGE]))
     require(len(info)==1 and info[0]["Id"]==IMAGE and not info[0]["Config"].get("Volumes"),"unsafe base image")
-    seal(root/"build-intent.json",{"base_image":IMAGE,"head":head,"source_blobs":nr.pins(inventory),
+    seal(root/"build-intent.json",{"base_image":IMAGE,"head":head,"source_blobs":runtime.pins(inventory),
         "manifest_sha256":digest(manifest),"lock_sha256":digest(lock),"workspace_sha256":digest(workspace),
-        "installer_sha256":digest(INSTALL.encode()),"bootstrap_sha256":digest(bootstrap),
-        "layout_sha256":digest(layout),"harness_sha256":digest(harness),"runtime_versions_sha256":digest(version_bytes)})
+        "installer_sha256":digest(installer.encode()),"bootstrap_sha256":digest(bootstrap),
+        "layout_sha256":digest(layout),"harness_sha256":digest(harness),"runtime_versions_sha256":digest(version_bytes),
+        **({"backend_build_file_sha256":{name:digest(data) for name,data in build_files}} if backend else {})})
     cid=None;image=None;accepted=False
     try:
         args=["docker","create","--pull=never","--network","bridge","--no-healthcheck","--restart","no",
               "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","96","--memory","2g","--memory-swap","2g",
-              "--cpuset-cpus","0-1","--log-driver","none","--user","0:0","--workdir",nr.PROJECT_ROOT,
+              "--cpuset-cpus","0-1","--log-driver","none","--user","0:0","--workdir",project,
               "-v",str(inputs)+":/ibis-build:ro,Z","--entrypoint","/bin/sh",IMAGE,"-c",
               "exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/ibis-provision-home CI=true NODE_ENV=development npm_config_cache=/tmp/ibis-npm-cache npm_config_userconfig=/dev/null npm_config_registry=https://registry.npmjs.org/ /bin/sh /ibis-build/install.sh"]
         cid=command(args,40);require(re.fullmatch(r"[0-9a-f]{64}",cid),"uncertain build container identity")
@@ -128,9 +141,9 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
         size=command(["docker","container","inspect","--size","--format","{{.SizeRw}}",cid],50)
         require(re.fullmatch(r"[0-9]+",size) and int(size)<=512*2**20,"native build overlay size bound")
         free_floor(base,docker_root,MIN_FINAL+int(size)+128*2**20)
-        command(["docker","cp",cid+":"+nr.PROJECT_ROOT+"/manager.json",str(root/"manager.json")])
+        command(["docker","cp",cid+":"+project+"/manager.json",str(root/"manager.json")])
         pm=load(root/"manager.json")
-        image=command(["docker","commit","--change","WORKDIR "+nr.PROJECT_ROOT,
+        image=command(["docker","commit","--change","WORKDIR "+project,
                        "--change",'ENTRYPOINT ["node"]',"--change",'CMD ["--version"]',
                        "--change","USER "+str(os.getuid())+":"+str(os.getgid()),cid],120)
         require(nr.IMAGE_PATTERN.fullmatch(image) and image!=IMAGE,"native image identity")
@@ -138,7 +151,7 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
         command(["docker","rm",cid],30);cid=None
         guard.check()
         free_floor(base,docker_root,MIN_FINAL)
-        print("Qualifying exact versions and actual Vitest smoke test (network disabled)...",flush=True)
+        print("Qualifying exact versions and actual "+("Jest/SWC" if backend else "Vitest")+" smoke test (network disabled)...",flush=True)
         def qualify(name,pack):
             directory=root/name;private_dir(directory)
             raw=encode(pack).encode();frozen(directory/"test.mjs",harness)
@@ -149,15 +162,15 @@ def build(root,base,guard,manifest,lock,workspace,harness,head,inventory,version
             return result
         probe=qualify("probe",{"mode":"probe","versions":versions})
         require(probe["state"]=="runtime_ready",probe["reason"])
-        smoke=qualify("smoke",nr.smoke_pack(head,versions))
+        smoke=qualify("smoke",runtime.smoke_pack(head,versions))
         require(smoke["state"]=="suite_passed",smoke["reason"])
-        receipt={"schema":nr.SCHEMA,"image":image,"base_image":IMAGE,"head":head,
-                 "source_blobs":nr.pins(inventory),"projected_manifest_sha256":digest(manifest),
+        receipt={"schema":runtime.SCHEMA,"image":image,"base_image":IMAGE,"head":head,
+                 "source_blobs":runtime.pins(inventory),"projected_manifest_sha256":digest(manifest),
                  "projected_lock_sha256":digest(lock),"workspace_sha256":digest(workspace),
                  "harness_sha256":digest(harness),"versions":versions,"package_manager":pm,"probe":probe,"smoke":smoke}
-        nr.validate_record(receipt,inventory,IMAGE,harness)
+        runtime.validate_record(receipt,inventory,IMAGE,harness)
         free_floor(base,docker_root,MIN_FINAL)
-        tag="ibis-native-vitest:"+image[7:23]
+        tag=("ibis-native-backend-jest:" if backend else "ibis-native-vitest:")+image[7:23]
         command(["docker","tag",image,tag]);seal(root/"approved-candidate.json",receipt);accepted=True
         print("Native runtime candidate qualified: "+image,flush=True)
         print("Owner enrollment receipt: "+str(root/"approved-candidate.json"),flush=True)

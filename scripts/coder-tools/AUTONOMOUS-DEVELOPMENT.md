@@ -849,3 +849,35 @@ scans cannot trigger another selection. Even a current annotation is not a
 red test, and the existing independent baseline, preservation, admission,
 patch and review gates are unchanged. Original repository-test mismatches
 retain priority. Pinned runtime/container approvals are unchanged.
+
+### Backend Jest/SWC owner qualification (separate from Vitest)
+
+The pinned backend uses Jest 29 with an SWC TypeScript transform. Do not
+install the whole backend, execute its repository config/setup/teardown,
+reuse production dependencies, or bypass security/supply-chain policies.
+`provision_native_jest.py --owner-prepare` takes the existing two worker
+leases and host guard, fetches exact current public backend manifest,
+pnpm v9 lock and workspace blobs, and seals a private projected manifest,
+lock, workspace and receipt. Only eight fixed direct roots and their exact
+registry-integrity snapshot closure remain; all original overrides must
+match, local/patched/unresolved/ambiguous selected packages are refused,
+unrelated patches and lifecycle/build settings are not copied. The original
+package/snapshot record text and version identities are preserved. The
+candidate count is a path/size/name inventory, not executed coverage.
+
+`--owner-build` is a distinct explicit operation. It requires at least
+50 GiB free at start, preserves the existing 48 GiB terminal floor, and
+uses the existing bounded disposable container provisioning with frozen
+lockfile, scripts disabled, supply-chain checks enabled, pinned pnpm,
+and a separate immutable image/workdir. Its networkless qualification
+requires exact versions, Jest-resolved SWC and two actual harness smoke
+cases. Only after success does it attempt at most one unchanged original
+repository test selected from a five-pair bounded frontier; local imports,
+exact blobs, no mocks/host references, and the independent TypeScript AST
+check are required. The trusted Node-only config is not the repository
+config and the repository setup/teardown and integration suite are not
+run. Test names are hashed; no raw output/stack traces are exported.
+No automatic enrollment or worker scheduling yet. Owner must inspect the
+actual qualified image receipt and original test observation first. The
+existing approved Vitest image, test harness and all BF repair gates are
+unchanged.
