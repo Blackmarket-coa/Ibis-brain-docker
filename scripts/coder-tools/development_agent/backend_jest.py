@@ -45,11 +45,13 @@ def candidates(inventory):
 
 def resolve(path,spec,inventory):
     if spec in RUNTIME_IMPORTS:return spec
-    require(spec.startswith(("./","../")),"unsupported backend suite dependency")
+    label=spec if re.fullmatch(r"[A-Za-z0-9@_./:+-]{1,100}",spec) else "(noncanonical specifier)"
+    require(spec.startswith(("./","../")),"unsupported backend suite dependency: "+label)
     base=posixpath.normpath(posixpath.join(posixpath.dirname(path),spec))
     choices=[base] if base.endswith((".ts",".js")) else [base+ext for ext in (".ts",".js")]+[base+"/index"+ext for ext in (".ts",".js")]
     matching=[x for x in choices if x in inventory]
-    require(len(matching)==1 and source_ok(matching[0],inventory[matching[0]]),"missing, ambiguous or protected backend suite import")
+    require(len(matching)==1 and source_ok(matching[0],inventory[matching[0]]),
+            "missing, ambiguous or protected backend suite import: "+label)
     return matching[0]
 
 

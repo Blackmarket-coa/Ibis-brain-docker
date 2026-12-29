@@ -973,3 +973,43 @@ model-authored red/preserve checks, patch constraints, review, and admission
 gates remain unchanged. Backend native regression controls on candidate patches
 are separate future work. Passing these original tests does not increase
 `verified_repairs`.
+
+### BF: expand enrolled backend coverage and enforce native repair controls
+
+The first 32-pair frontier produced 51/51 original test checks (10 test
+files passed, 22 deferred) in the live owner-approved runtime. No original
+suite mismatch and no verified repair was observed. Preserve the existing
+state directory, sealed summaries, owner enrollment, harness, image, source
+pin, runtime dependency allowlist and prior intent exclusions.
+
+The frontier is now capped at 256 candidate pairs. The pinned FBM inventory
+has 208 candidate pairs before the two owner probe exclusions. The existing
+32 results are a prefix of this frontier, never re-executed; the scheduler
+can continue into the remaining pairs. Each eligible cycle processes at most
+four fresh candidates, with at most one actual original test invocation (or
+one interrupted execution settlement). Only recognizable pre-execution
+source-policy deferrals may be batched; unexpected errors, uncertain intents,
+approval changes and runner outcomes stop the cycle. Logs distinguish
+`backend_original_files_considered` and `backend_original_preflight_deferrals`
+from original test check counts. Rejections now include bounded canonical
+import specifiers when available. No additional dependency, mock, protected
+path, integration service or host access is allowed.
+
+When an ordinary single-source repair targets a backend module with a
+settled original observation, bind the exact observed test pack, receipt,
+summary, approved image, harness and enrollment digest to the frozen repair
+plan as a `backend_original` native control. Prefer an observed mismatch over
+a pass when both exist. The separately authorized candidate attempt must
+pass the same case identities in the unchanged original test, with only the
+single candidate source blob replaced. Revalidate evidence, scope, enrollment
+and successful receipt before positive settlement. Changes to the original
+test or other modules, deferred candidate execution, regressions, lost case
+identities and uncertain attempts cannot satisfy the gate. A previously bound
+plan is never rebound to new evidence.
+
+This is an additional native regression gate, not a substitute for the
+model-authored reproducible red/preserve baseline, owner admission, scoped
+patch, independent runner or separate reviewer. No auto-deployment, FBM writes,
+or production changes. No image rebuild or enrollment replacement is needed
+for this upgrade because the approved runtime and harness are unchanged.
+Old dependency-blocked results remain deferred, not repaired or reset.
