@@ -901,3 +901,21 @@ recalling the throttled ref in an exception handler. A throttle after
 intent is non-replayable; a saved result is not a successful qualification
 until the final live-head check succeeds. The owner can inspect the
 evidence; automatic scheduling and enrollment remain out of scope.
+
+If an older repository probe recorded execution intent but lost its receipt,
+the result is unknown, never credited and never replayed. An explicit
+`--owner-alternate <exact-build-directory-basename>` operation revalidates
+the same qualified image and reconstructs the prior pack from immutable
+current-head source blobs, matching the original harness and intent hash.
+It permits **one** distinct execution from the next five bounded
+source/test pairs, rejecting the earlier source, test and any candidate
+whose closure contains either. Seal the original intent hash and new
+frontier in a separate alternate directory; retain the original evidence
+unchanged. At most four pre-execution alternate directories are allowed;
+a second intent blocks any additional alternate. No build, activation,
+repair credit or test execution if a prior receipt can be reconciled.
+`--owner-reconcile <exact-build-directory-basename>` revalidates an existing
+completed independent receipt (including exact alternate binding if used)
+and fresh main head, then seals a separate reconciliation record without
+any test execution. Neither mode grants worker enrollment or automatic
+scheduling, nor changes the existing guard or source scope.
