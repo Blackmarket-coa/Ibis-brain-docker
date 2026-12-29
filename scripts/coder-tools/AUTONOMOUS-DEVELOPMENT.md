@@ -829,3 +829,23 @@ The original-suite and helper-projection observation lanes remain read-only. If 
 After the existing independently reproduced red/preservation checks pass, run the unchanged selected original test file in the existing enrolled, disposable networkless Vitest runtime against the candidate (only the selected module changes). For a projected pass, run the existing pinned declaration extractor on the **candidate**, require the same named exported helper footprint, then run the unchanged test against those exact candidate spans. Projection remains partial verification, not evidence of full original-module initialization, dependencies or application behavior. The control requires all the bound case IDs to be present and pass; a failed, deferred, incomplete or changed-ID result blocks the attempt before review. The host revalidates saved candidate and baseline receipts before positive settlement. Uncertain candidate execution is never replayed.
 
 No native observation waives the independent model-authored test-first and review gates or creates a new task by itself. No new dependency, harness hash, image enrollment, infrastructure privilege, publication, deployment or test-source modification. This adds one extra bounded native runner invocation per applicable fresh candidate, plus a bounded extractor invocation for a helper projection. The existing source/harness/image binding and max retry policy remain.
+
+### Bounded CI failure intake (metadata only)
+
+When no queued/started work or independent repository-test mismatch takes
+priority, BF may examine existing paused, unadmitted CI discoveries for the
+exact pinned FBM main head. One durable scan intent per head/hour, at most
+three workflows and two failed application-test check runs; bounded complete
+pages only. It confirms latest workflow run/attempt, job identity, failed
+test-step category, check-run identity and severity-failure annotations.
+Only an exact, eligible current source path/blob already in the audit frontier
+can become a priority lead. No raw logs, annotation messages, URLs, artifacts,
+shell commands, model calls, new permissions or owner queue mutations occur
+in this intake. Security/release-gate and unclassified/build failures are
+reported separately, never routed as application repair leads. Job/step
+classification is conservative metadata, not a diagnosis. Stale, ambiguous,
+incomplete or superseded evidence cannot establish a lead; cached/uncertain
+scans cannot trigger another selection. Even a current annotation is not a
+red test, and the existing independent baseline, preservation, admission,
+patch and review gates are unchanged. Original repository-test mismatches
+retain priority. Pinned runtime/container approvals are unchanged.
