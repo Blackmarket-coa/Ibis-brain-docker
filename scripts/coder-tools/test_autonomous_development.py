@@ -3089,6 +3089,77 @@ console.log(JSON.stringify({pass:parseReport(report,p,0),fail:parseReport(mismat
                 summary.write_text(json.dumps(data))
                 self.assertIsNone(original_mismatch_lead(ctx,root,[signal]))
 
+    def test_helper_projection_retries_only_closed_dependency_deferral(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite,run_helper_projection
+        from development_agent import helper_projection
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        declaration=raw[path].rstrip()
+        source=b'import { Client } from "unsupported-sdk"\n'+declaration+b'\nexport const connect = () => Client()\n'
+        raw[path]=source
+        inv[path]={**inv[path],"sha":blob_sha(source),"size":len(source)}
+        blobs[blob_sha(source)]=source
+        image="sha256:"+"d"*64
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);calls=[]
+            def runner(d,h,snapshot):
+                pack=json.loads(snapshot["A"]);calls.append(pack["mode"])
+                if pack["mode"]=="suite":
+                    self.assertEqual(pack["files"][path]["source"],declaration.decode()+"\n")
+                    self.assertEqual(pack["files"][test]["source"],raw[test].decode())
+                    self.assertNotIn("unsupported-sdk",pack["files"][path]["source"])
+                return {"hashes":{"A":digest(snapshot["A"])},
+                    "state":"runtime_ready" if pack["mode"]=="probe" else "suite_passed",
+                    "reason":"synthetic fixture","versions":pack["versions"],
+                    "cases":[] if pack["mode"]=="probe" else [{"id":"c"*64,"passed":True}]}
+            def projector(d,h,snapshot):
+                self.assertTrue((d/"intent.json").is_file())
+                data=json.loads(snapshot["A"])
+                self.assertEqual(data,{"entry":path,"test":test,"source":source.decode()})
+                self.assertEqual(snapshot["B"],raw[test])
+                a=source.index(declaration)
+                return {"hashes":{k:digest(v) for k,v in snapshot.items()},"state":"projected",
+                    "reason":"fixture","names":["amount"],"specifier":"./amount",
+                    "spans":[[a,a+len(declaration)]],"projection_sha256":digest(declaration+b"\n")}
+            ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),
+                source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),
+                graph_test=runner,original_suite_image=image,original_suite_test=Mock(side_effect=runner),
+                dependency_reader=Mock(side_effect=projector),source_cache={})
+            self.assertIsNone(run_helper_projection(ctx,root))
+            run_original_suite(ctx,root)
+            prior=run_original_suite(ctx,root)
+            self.assertEqual(prior["state"],"original_suite_deferred")
+            self.assertIn("unsupported-sdk",prior["reason"])
+            old=next(root.glob("original-vitest-v2/*/suites/*/summary.json"));saved=old.read_bytes()
+            outcome=run_helper_projection(ctx,root)
+            self.assertEqual(outcome["state"],"helper_projection_checks_passed")
+            self.assertEqual(outcome["helper_projection_checks_passed"],1)
+            self.assertEqual(outcome["verified_repairs"],0)
+            self.assertFalse(outcome["original_suite"])
+            self.assertTrue(outcome["partial_verification"])
+            self.assertFalse(outcome["github_writes"])
+            self.assertEqual(old.read_bytes(),saved)
+            self.assertIsNone(run_helper_projection(ctx,root))
+            self.assertEqual(calls,["probe","suite"])
+            ctx.dependency_reader.assert_called_once()
+
+    def test_helper_projection_rejects_tampered_or_unbound_spans(self):
+        from development_agent import helper_projection as h
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        source=raw[path];test_raw=raw[test]
+        request=encode({"entry":path,"test":test,"source":source.decode()}).encode()
+        receipt={"hashes":{"A":digest(request),"B":digest(test_raw)},"state":"projected",
+                 "reason":"fixture","names":["amount"],"specifier":"./amount",
+                 "spans":[[0,len(source)-1]],"projection_sha256":digest(source)}
+        self.assertEqual(h.validate_receipt(receipt,request,test_raw,source,path,test),source)
+        for bad in ({"projection_sha256":"b"*64},{"spans":[[0,len(source)+1]]},
+                    {"spans":[[0,5],[4,8]]},{"names":["amount","amount"]},
+                    {"specifier":"../../client"},{"hashes":{"A":"a"*64,"B":digest(test_raw)}},
+                    {"state":"deferred"}):
+            with self.assertRaises((ValueError,RuntimeError)):
+                h.validate_receipt({**receipt,**bad},request,test_raw,source,path,test)
+
     def test_native_dependency_deferral_diagnostic_is_bounded(self):
         suite,path,test,raw,inv,blobs=self.fixtures()
         for specifier,reason in (("react-dom/server","react-dom/server"),("node:fs","node:fs"),
