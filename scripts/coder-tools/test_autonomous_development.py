@@ -929,6 +929,82 @@ class FlowTests(unittest.TestCase):
                 with self.assertRaises((ValueError,RuntimeError)):
                     handoff(ctx,job,signal,plan)
 
+    def test_native_control_blocks_review_and_settlement_until_original_tests_pass(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from development_agent.owner import OwnerDevelopment
+        from development_agent.discovery import ACCEPTANCE
+        from development_agent.fedora import seal,load
+        from development_agent import native_controls as nc
+        from followups import create_followup
+        from run_autonomous_development import prepare,handoff,run_original_suite,HERE,IMAGE
+        suite,path,test,raw,inv,blobs=OriginalSuiteTests().fixtures()
+        source=b"export function amount(x: number) { return x; }\n"
+        test_raw=b'import { describe, it, expect } from "vitest"; import { amount } from "./amount"; describe("amount",()=>it("preserve seven",()=>expect([7].map(amount)).toEqual([7])))'
+        for name,value in ((path,source),(test,test_raw)):
+            raw[name]=value;inv[name]={**inv[name],"sha":blob_sha(value),"size":len(value)}
+            blobs[blob_sha(value)]=value
+        good=source.replace(b"return x;",b"return Math.abs(x);")
+        bad=source.replace(b"return x;",b"return x===7 ? 0 : Math.abs(x);")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=root/"owner.sqlite";policy=root/"policy.json";plans=root/"plans";plans.mkdir()
+            parent={"id":"p","request":"approved-parent","source":"repo","digest":"a"*64}
+            with sqlite3.connect(db) as conn:
+                conn.execute("CREATE TABLE tasks(id TEXT PRIMARY KEY,request TEXT UNIQUE,instruction TEXT,acceptance TEXT,source TEXT,digest TEXT,status TEXT)")
+                conn.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?)",(parent["id"],parent["request"],"parent","parent",parent["source"],parent["digest"],"completed"))
+            policy.write_text(encode({"p":{"source":"repo","digest":"a"*64}}))
+            scope={"repository":REPO,"parent_request":"approved-parent","parent_scope_sha256":digest(encode(parent).encode()),
+                   "containers":[],"units":[]}
+            owner=OwnerDevelopment(db,policy,plans)
+            signal=finding(REPO,"issue",2,f"Investigate open GitHub issue {REPO}#2.","normal",{"number":2})
+            create_followup(db,policy,request=signal["request"],parent_request="approved-parent",
+                            instruction=signal["instruction"],acceptance=ACCEPTANCE,start_paused=True)
+            job=root/"job";job.mkdir();spec=AutonomousTests().spec()
+            for c in spec["cases"]:c["export"]="amount"
+            calls=[];review_prompts=[]
+            class Model:
+                def ask(self,d,role,prompt):
+                    if role=="review":review_prompts.append(prompt)
+                    values={"select":{"path":path,"reason":"fixture"},"test-plan":spec,
+                        "test-review":{"approve":True,"reason":"fixture"},
+                        "author":{"edits":[{"old":"return x;","new":"return x===7 ? 0 : Math.abs(x);" if d.name=="attempt-1" else "return Math.abs(x);"}]},
+                        "review":{"approve":True,"reason":"fixture"}}
+                    v=values[role]
+                    seal(d/(role+".response.json"),{"choices":[{"finish_reason":"stop","message":{"content":encode(v)}}]})
+                    return v
+            def check(d,candidate,tests,sp):
+                return {"hashes":{"A":digest(candidate),"B":digest(tests)},"surface":["amount"],
+                        "checks":{"negative":candidate!=source,"zero":True,"positive":True}}
+            def runner(d,h,snapshot):
+                pack=json.loads(snapshot["A"]);probe=pack["mode"]=="probe"
+                current=source if probe else pack["files"][path]["source"].encode()
+                calls.append((pack["mode"],current))
+                if not probe:self.assertEqual(pack["files"][test]["source"].encode(),test_raw)
+                return {"hashes":{"A":digest(snapshot["A"])},"state":"runtime_ready" if probe else
+                      "suite_mismatch" if current==bad else "suite_passed",
+                      "reason":"fixture","versions":pack["versions"],
+                      "cases":[] if probe else [{"id":"a"*64,"passed":current!=bad}]}
+            ctx=SimpleNamespace(owner=owner,scope=scope,source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),
+                    head="a"*40,inventory=inv,guard=SimpleNamespace(check=lambda:None),model=Model(),
+                    harness=b"fixture harness",test=check,graph_test=runner,
+                    native_state=root,original_suite_image="sha256:"+"d"*64,original_suite_test=runner,
+                    native_harness=(HERE/"autonomous_original_vitest.mjs").read_bytes(),
+                    native_extractor=(HERE/"native_helper_projection.mjs").read_bytes(),native_parser_image=IMAGE)
+            run_original_suite(ctx,root);run_original_suite(ctx,root)
+            plan=prepare(ctx,job,signal,"Correct amount for negative input",inv)
+            self.assertIn(nc.PIN,plan)
+            self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
+            self.assertFalse(load(job/"attempt-1/grade.json")["pass"])
+            self.assertIn("native repository tests failed",load(job/"attempt-1/grade.json")["reason"])
+            self.assertFalse((job/"attempt-1/review.response.json").exists())
+            self.assertTrue(load(job/"attempt-2/grade.json")["pass"])
+            self.assertEqual(len(review_prompts),1)
+            self.assertIn("native_candidate_checks",review_prompts[0])
+            self.assertEqual(owner.review_artifact(signal["request"],path),good)
+            self.assertEqual(calls,[("probe",source),("suite",source),("suite",bad),("suite",good)])
+            self.assertEqual(handoff(ctx,job,signal,plan),"awaiting_review")
+            self.assertEqual(len(calls),4)
+
 
 class RepositoryControlScopeTests(unittest.TestCase):
     def test_skip_runtime_dependencies_ambient_and_ambiguity(self):
@@ -3143,6 +3219,132 @@ console.log(JSON.stringify({pass:parseReport(report,p,0),fail:parseReport(mismat
             self.assertIsNone(run_helper_projection(ctx,root))
             self.assertEqual(calls,["probe","suite"])
             ctx.dependency_reader.assert_called_once()
+
+    def test_frozen_native_repair_control_uses_unchanged_original_tests(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite, HERE, IMAGE
+        from development_agent import native_controls as nc
+        from development_agent.fedora import load
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);image="sha256:"+"d"*64;case_id="b"*64
+            mode=["baseline_mismatch"];calls=[]
+            def runner(d,h,snapshot):
+                pack=json.loads(snapshot["A"]);calls.append(pack["mode"])
+                is_probe=pack["mode"]=="probe"
+                if not is_probe:
+                    self.assertEqual(pack["files"][test]["source"].encode(),raw[test])
+                if d.name=="runner":
+                    self.assertEqual(pack["files"][path]["source"],candidate.decode())
+                    self.assertTrue((d/"execution-intent.json").is_file())
+                return {"hashes":{"A":digest(snapshot["A"])},
+                    "state":"runtime_ready" if is_probe else
+                        "suite_mismatch" if mode[0] in ("baseline_mismatch","fail") else "suite_passed",
+                    "reason":"fixture","versions":pack["versions"],
+                    "cases":[] if is_probe else [{"id":"c"*64 if mode[0]=="wrong_id" else case_id,
+                        "passed":mode[0] not in ("baseline_mismatch","fail")}]}
+            ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),
+                source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),graph_test=runner,
+                native_state=root,original_suite_image=image,original_suite_test=runner,
+                native_harness=(HERE/"autonomous_original_vitest.mjs").read_bytes(),
+                native_extractor=(HERE/"native_helper_projection.mjs").read_bytes(),native_parser_image=IMAGE)
+            run_original_suite(ctx,root)
+            run_original_suite(ctx,root)
+            job=root/"job";job.mkdir()
+            control,pin=nc.bind(ctx,job,path,raw[path])
+            self.assertEqual(nc.evidence(control)["baseline_passed"],0)
+            plan={"path":path,"base_commit":ctx.head,nc.PIN:pin}
+            self.assertEqual(nc.verified(ctx,job,plan,raw[path]),control)
+            self.assertIsNone(nc.verified(ctx,job,{"path":path},raw[path])) # legacy plan
+            candidate=raw[path].replace(b"Math.abs(x)",b"x < 0 ? -x : x")
+            before={p:p.read_bytes() for p in (root/suite.DIRECTORY).rglob("*.json")}
+            for n,label in enumerate(("wrong_id","fail","pass")):
+                mode[0]=label
+                d=job/str(n);d.mkdir()
+                if label=="pass":
+                    self.assertEqual(nc.run(ctx,control,candidate,d,lambda:None),
+                        {"case_count":1,"passed":1,"kind":"original","partial_verification":False})
+                    self.assertEqual(nc.candidate_verified(ctx,control,candidate,d)["passed"],1)
+                    with self.assertRaises((ValueError,RuntimeError)):
+                        nc.run(ctx,control,candidate,d,lambda:None)
+                    with self.assertRaises((ValueError,RuntimeError)):
+                        nc.candidate_verified(ctx,control,candidate+b" ",d)
+                else:
+                    with self.assertRaises((ValueError,RuntimeError)):
+                        nc.run(ctx,control,candidate,d,lambda:None)
+            self.assertEqual(calls,["probe","suite","suite","suite","suite"])
+            self.assertTrue(all(p.read_bytes()==v for p,v in before.items()))
+            # A stale approval, altered case receipt or lost binding cannot
+            # be substituted after the repair plan was sealed.
+            ctx.original_suite_image="sha256:"+"e"*64
+            with self.assertRaises((ValueError,RuntimeError)):
+                nc.verified(ctx,job,plan,raw[path])
+            ctx.original_suite_image=image
+            path_receipt=next((root/suite.DIRECTORY).glob("*/suites/*/receipt.json"))
+            receipt=load(path_receipt);receipt["cases"][0]["id"]="f"*64
+            path_receipt.write_text(json.dumps(receipt))
+            with self.assertRaises((ValueError,RuntimeError)):
+                nc.verified(ctx,job,plan,raw[path])
+
+    def test_projected_native_control_reextracts_candidate_and_is_partial(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from run_autonomous_development import run_original_suite,run_helper_projection,HERE,IMAGE
+        from development_agent import native_controls as nc
+        suite,path,test,raw,inv,blobs=self.fixtures()
+        declaration=raw[path].rstrip()
+        source=b'import { Client } from "unsupported-sdk"\n'+declaration+b'\nexport const connect = () => Client()\n'
+        raw[path]=source
+        inv[path]={**inv[path],"sha":blob_sha(source),"size":len(source)}
+        blobs[blob_sha(source)]=source
+        candidate=source.replace(b"Math.abs(x)",b"x < 0 ? -x : x")
+        image="sha256:"+"d"*64
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);projections=[];runs=[];bad_names=[False]
+            def runner(d,h,snapshot):
+                pack=json.loads(snapshot["A"]);runs.append(pack["mode"])
+                if pack["mode"]=="suite":
+                    self.assertEqual(pack["files"][test]["source"].encode(),raw[test])
+                    self.assertNotIn("unsupported-sdk",pack["files"][path]["source"])
+                    if len(runs)>2:self.assertIn("x < 0 ? -x : x",pack["files"][path]["source"])
+                return {"hashes":{"A":digest(snapshot["A"])},
+                    "state":"runtime_ready" if pack["mode"]=="probe" else "suite_passed",
+                    "reason":"fixture","versions":pack["versions"],
+                    "cases":[] if pack["mode"]=="probe" else [{"id":"b"*64,"passed":True}]}
+            def extractor(d,h,snapshot):
+                self.assertTrue((d/"intent.json").is_file())
+                data=json.loads(snapshot["A"]);value=data["source"].encode();projections.append(value)
+                a=value.index(b"export const amount");end=value.index(b"\n",a)
+                return {"hashes":{k:digest(v) for k,v in snapshot.items()},"state":"projected",
+                    "reason":"fixture","names":["different"] if bad_names[0] else ["amount"],
+                    "specifier":"./amount","spans":[[a,end]],"projection_sha256":digest(value[a:end]+b"\n")}
+            ctx=SimpleNamespace(head="a"*40,inventory=inv,guard=Mock(),
+                source=SimpleNamespace(blob=blobs.__getitem__,ref=lambda b:"a"*40),graph_test=runner,
+                native_state=root,original_suite_image=image,original_suite_test=runner,
+                native_harness=(HERE/"autonomous_original_vitest.mjs").read_bytes(),
+                native_extractor=(HERE/"native_helper_projection.mjs").read_bytes(),native_parser_image=IMAGE,
+                dependency_reader=extractor,source_cache={})
+            run_original_suite(ctx,root);run_original_suite(ctx,root)
+            self.assertEqual(run_helper_projection(ctx,root)["state"],"helper_projection_checks_passed")
+            job=root/"job";job.mkdir()
+            bound,pin=nc.bind(ctx,job,path,source)
+            self.assertEqual(nc.evidence(bound)["kind"],"helper")
+            self.assertTrue(nc.evidence(bound)["partial_verification"])
+            plan={"path":path,"base_commit":ctx.head,nc.PIN:pin}
+            self.assertEqual(nc.verified(ctx,job,plan,source),bound)
+            d=job/"candidate";d.mkdir()
+            self.assertEqual(nc.run(ctx,bound,candidate,d,lambda:None)["passed"],1)
+            self.assertEqual(nc.candidate_verified(ctx,bound,candidate,d)["kind"],"helper")
+            bad_names[0]=True
+            bad=job/"different";bad.mkdir()
+            with self.assertRaises((ValueError,RuntimeError)):
+                nc.run(ctx,bound,candidate,bad,lambda:None)
+            self.assertEqual(projections,[source,candidate,candidate])
+            self.assertEqual(runs,["probe","suite","suite"])
+            (d/"projected-source.ts").write_bytes(b"tampered")
+            with self.assertRaises((ValueError,RuntimeError)):
+                nc.candidate_verified(ctx,bound,candidate,d)
 
     def test_helper_projection_rejects_tampered_or_unbound_spans(self):
         from development_agent import helper_projection as h

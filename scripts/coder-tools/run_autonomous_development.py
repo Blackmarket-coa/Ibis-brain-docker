@@ -24,7 +24,7 @@ from development_agent import plan_decomposition as decomposition
 from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
-from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection
+from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection, native_controls
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -510,6 +510,9 @@ def prepare(ctx, root, signal, requirement, inventory, *, proposal_binding=None)
     controls,controls_pin=(None,None) if proposal_binding is not None else collect_repository_controls(
         ctx,root,selected,raw,inventory,contract_pin,check)
     controls_evidence=repository_controls.evidence(controls)
+    check();ctx.guard.check()
+    native_control,native_pin=(None,None) if proposal_binding is not None else native_controls.bind(ctx,root,selected,raw)
+    native_evidence=native_controls.evidence(native_control)
     local_sources,local_pin=collect_local_context(ctx,root,selected,raw,inventory,cache,check)
     declarations,dependency_pin=collect_dependency_context(ctx,root,selected,raw,inventory,check)
     check();ctx.guard.check()
@@ -592,6 +595,8 @@ def prepare(ctx, root, signal, requirement, inventory, *, proposal_binding=None)
         prompt+="\nThis audit was prioritized because an existing repository-authored assertion disagreed with the isolated baseline. First investigate that exact behavior; independently reproduce a genuine in-scope defect or defer if the discrepancy is not defensible. Do not invent a different task merely to force a repair."
     if controls_evidence:
         prompt+="\nRepository-authored literal checks replayed on the standalone baseline (partial JSON-observable evidence, not the original suite). Passing controls must remain passing. A mismatch may guide investigation but is not a proven defect. Do not fabricate a red or alter expected behavior to fit observed output. Independently generate the required red and two preservation checks.\n"+controls_evidence
+    if native_evidence:
+        prompt+="\nPreviously observed repository-authored native tests on the exact source. These are additional frozen candidate controls, not a new defect or requirement. A helper projection is partial only. Investigate any original-suite mismatch without inventing another defect; the independent red/preservation gate still applies.\n"+encode(native_evidence)
     if declarations:
         prompt+="\nInstalled dependency declaration excerpts (untrusted, read-only; exact direct manifest version and pinned local image checked). " \
             "These are partial type declarations, NOT proof that a runtime value is supported. Do not infer omitted inherited fields, " \
@@ -659,6 +664,7 @@ def prepare(ctx, root, signal, requirement, inventory, *, proposal_binding=None)
                 **({"untrusted_candidate":proposal_binding["candidate"]} if proposal_binding is not None else {}),
                 **({"existing_test_excerpts":contracts} if contracts else {}),
                 **({"repository_control_evidence":controls_evidence} if controls_evidence else {}),
+                **({"native_repository_control":native_evidence} if native_evidence else {}),
                 **({"dependency_declaration_excerpts":declarations} if declarations else {}),
                 **({"local_source_excerpts":local_sources} if local_sources else {})}))),
         "test plan review rejected")
@@ -670,6 +676,7 @@ def prepare(ctx, root, signal, requirement, inventory, *, proposal_binding=None)
         plan["execution_authorized"]=False
     if contract_pin is not None:plan["contract_context_sha256"]=contract_pin
     if controls_pin is not None:plan["repository_controls_sha256"]=controls_pin
+    if native_pin is not None:plan[native_controls.PIN]=native_pin
     if dependency_pin is not None:plan["dependency_context_sha256"]=dependency_pin
     if local_pin is not None:plan["local_context_sha256"]=local_pin
     seal(root/"plan.json",plan)
@@ -696,6 +703,7 @@ def admit_audit(ctx,signal,root,plan):
         and review_ok(object_response(read(root/"test-review.response.json"))),"audit test evidence incomplete")
     contract_context_for_plan(root,plan,ctx.inventory)
     repository_controls.verified(root,plan,raw,ctx.inventory,ctx.harness,IMAGE)
+    native_controls.verified(ctx,root,plan,raw)
     dependency_context_for_plan(root,plan,ctx.inventory,raw)
     local_context_for_plan(root,plan,ctx.inventory,raw)
     ctx.guard.check()
@@ -723,6 +731,8 @@ def handoff(ctx,root,signal,plan):
     controls=repository_controls.verified(root,plan,raw,ctx.inventory,ctx.harness,IMAGE)
     controls_evidence=repository_controls.evidence(controls)
     enforce_controls=controls is not None and any(controls[2]["checks"].values())
+    native_control=native_controls.verified(ctx,root,plan,raw)
+    native_evidence=native_controls.evidence(native_control)
     declarations=dependency_context_for_plan(root,plan,ctx.inventory,raw)
     local_sources=local_context_for_plan(root,plan,ctx.inventory,raw)
     def ready(r):
@@ -764,6 +774,7 @@ def handoff(ctx,root,signal,plan):
                         "source":raw.decode(),"tests":spec,"baseline":plan["baseline"],"retry_feedback":feedback,
                         **({"existing_test_excerpts":contracts} if contracts else {}),
                         **({"repository_control_evidence":controls_evidence} if controls_evidence else {}),
+                        **({"native_repository_control":native_evidence} if native_evidence else {}),
                         **({"dependency_declaration_excerpts":declarations} if declarations else {}),
                         **({"local_source_excerpts":local_sources} if local_sources else {})}))
                     candidate=apply_edits(raw,patch)
@@ -782,6 +793,14 @@ def handoff(ctx,root,signal,plan):
                             seal(d/"candidate-result.json",control_result)
                             require(control_ok,"repository-authored preservation regression: "+encode([
                                 k for k,v in controls[2]["checks"].items() if v and not control_result["checks"][k]]))
+                        native_result=None
+                        if native_control is not None:
+                            def native_check():
+                                ready(request);current_row(ctx.owner,request,"queued",True)
+                            native_check()
+                            require(native_controls.verified(ctx,root,plan,raw)==native_control,"native control changed before candidate")
+                            d=attempt/native_controls.DIRECTORY;private_dir(d)
+                            native_result=native_controls.run(ctx,native_control,candidate,d,native_check)
                         ready(request);current_row(ctx.owner,request,"queued",True)
                         review=ctx.model.ask(attempt,"review","Act as fresh reviewer, not author. Compare exact full "
                             "original and candidate diff, issue and frozen tests. Reject unrelated changes, unsafe behavior, "
@@ -792,6 +811,7 @@ def handoff(ctx,root,signal,plan):
                             **({"existing_test_excerpts":contracts} if contracts else {}),
                             **({"repository_control_evidence":controls_evidence} if controls_evidence else {}),
                             **({"repository_control_candidate_checks":control_result["checks"]} if enforce_controls else {}),
+                            **({"native_repository_control":native_evidence,"native_candidate_checks":native_result} if native_control is not None else {}),
                             **({"dependency_declaration_excerpts":declarations} if declarations else {}),
                             **({"local_source_excerpts":local_sources} if local_sources else {})}))
                         ok=review_ok(review);reason=review["reason"]
@@ -799,7 +819,7 @@ def handoff(ctx,root,signal,plan):
                     # A claimed operation is reconciled by the existing
                     # uncertain-attempt recovery; never publish on stale head.
                     raise
-                except (RuntimeError,ValueError,KeyError,TypeError) as exc:
+                except (RuntimeError,ValueError,KeyError,TypeError,OSError,subprocess.TimeoutExpired) as exc:
                     reason=type(exc).__name__+": "+str(exc)[:400]
             if not claim["new_claim"] and (attempt/"artifact.ts").exists():
                 candidate=read(attempt/"artifact.ts")
@@ -822,6 +842,9 @@ def handoff(ctx,root,signal,plan):
                 require(repository_controls.verified(root,plan,raw,ctx.inventory,ctx.harness,IMAGE)==controls
                         and repository_controls.candidate_receipt(controls,load(attempt/repository_controls.DIRECTORY/"candidate-result.json"),candidate)[1],
                         "positive grade repository preservation evidence")
+            if native_control is not None:
+                require(native_controls.verified(ctx,root,plan,raw)==native_control,"positive grade native control changed")
+                native_controls.candidate_verified(ctx,native_control,candidate,attempt/native_controls.DIRECTORY)
             require(candidate_green(plan["baseline"],result,spec) and
                     review_ok(object_response(read(attempt/"review.response.json"))) and
                     candidate==apply_edits(raw,object_response(response)),"positive grade evidence")
@@ -1745,6 +1768,10 @@ def main():
         if native_image is not None:
             # Freeze selection for this cycle; never expand other test lanes.
             ctx.original_suite_image=native_image
+            ctx.native_state=state
+            ctx.native_harness=native_harness
+            ctx.native_extractor=(HERE/"native_helper_projection.mjs").read_bytes()
+            ctx.native_parser_image=IMAGE
             def original_check(root,selected,snapshot):
                 require(selected==native_harness,"native harness changed")
                 require(native_runtime.approved_image(inventory,IMAGE,selected)==native_image,"native image approval changed")
@@ -1776,6 +1803,16 @@ def main():
                     data["repository_control_receipt_unreadable"]=True
             elif (root/repository_controls.DIRECTORY/"deferred.json").is_file():
                 data["repository_control_preflight_deferred"]=True
+            native_marker=root/(native_controls.DIRECTORY+".json")
+            if native_marker.is_file():
+                try:
+                    info=load(native_marker);cases=info["baseline_cases"]
+                    data.update({"native_repair_control_kind":info["kind"],
+                        "native_repair_control_partial":info["partial_verification"],
+                        "native_repair_control_baseline_checks":len(cases),
+                        "native_repair_control_baseline_passed":sum(c["passed"] for c in cases)})
+                except (RuntimeError,ValueError,KeyError,TypeError,OSError):
+                    data["native_repair_control_receipt_unreadable"]=True
             seal(root/"summary.json",data);print(encode(data),flush=True)
             return data
         supported_prefixes=("Investigate open GitHub issue "+REPO+"#",
