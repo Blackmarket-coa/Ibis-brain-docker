@@ -132,7 +132,8 @@ export function packageIdentity(dir,version=VERSION){
 }
 
 async function main(){
-  need(process.argv.length===2,"pnpm bootstrap takes no arguments");
+  const project=process.argv[2]??"/ibis-native-vendor";
+  need(process.argv.length<=3&&["/ibis-native-vendor","/ibis-native-backend-jest"].includes(project),"approved owner build root required");
   const metadataBytes=await download(META,MAX_META,"application/json");
   const integrity=metadata(JSON.parse(metadataBytes.toString("utf8")));
   const compressed=await download(TARBALL,MAX_COMPRESSED,"application/octet-stream");
@@ -140,7 +141,7 @@ async function main(){
   const dir="/tmp/ibis-pnpm/package";
   extractTar(tar,dir);
   const version=packageIdentity(dir);
-  fs.writeFileSync("/ibis-native-vendor/manager.json",JSON.stringify({version,integrity}),{flag:"wx"});
+  fs.writeFileSync(path.join(project,"manager.json"),JSON.stringify({version,integrity}),{flag:"wx"});
   console.log("Verified bundled pnpm "+version+" from pinned registry release.");
 }
 

@@ -3836,3 +3836,91 @@ class CIIntakeTests(unittest.TestCase):
             (directory / "intent.json").write_text("{}")
             self.assertEqual(ci.poll(ctx, api, rows, root, audits, private_dir, now=7200), (None, None))
             self.assertEqual(len(api.calls), count)
+
+
+class BackendJestPreparationTests(unittest.TestCase):
+    def lock_fixture(self):
+        from development_agent import backend_jest_lock as b
+        # A selected root, peer-qualified snapshot, and a separate local/patched
+        # production entry. No package data is fetched or installed in this fixture.
+        roots=sorted(b.NAMES);deps={"zod":"^1.0.0","ulid":"^1.0.0","production":"file:./local"}
+        dev={k:"^1.0.0" for k in roots if k not in deps}
+        manifest=encode({"packageManager":"pnpm@"+b.MANAGER,"dependencies":deps,
+                         "devDependencies":dev,"scripts":{"postinstall":"must not run"}}).encode()
+        header="lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\noverrides:\n  zod: 1.0.0\n\npatchedDependencies:\n  production@2.0.0: "+"a"*64
+        lines=[]
+        for g,declared in (("dependencies",deps),("devDependencies",dev)):
+            lines.append("    "+g+":")
+            for name,spec in declared.items():
+                lines.extend(["      '"+name+"':","        specifier: "+("1.0.0" if name=="zod" else spec),
+                              "        version: "+("file:local" if name=="production" else "1.0.0")])
+        package_records=[]
+        for name in roots+["child","production"]:
+            package_records.append("  '"+name+("@2.0.0" if name=="production" else "@1.0.0")+"':\n    resolution: {integrity: sha512-"+"A"*86+"==}")
+        snapshots=[]
+        for name in roots+["child","production"]:
+            key=name+("@2.0.0" if name=="production" else "@1.0.0")
+            snapshots.append("  '"+key+"':\n    dependencies:\n      child: 1.0.0" if name=="jest" else "  '"+key+"': {}")
+        lock=(header+"\n\nimporters:\n\n  .:\n"+"\n".join(lines)+"\n\npackages:\n\n"+"\n\n".join(package_records)+
+              "\n\nsnapshots:\n\n"+"\n\n".join(snapshots)+"\n").encode()
+        return manifest,lock,b'overrides:\n  zod: "1.0.0"\nallowBuilds:\n  production: true\npatchedDependencies:\n  production@2.0.0: patches/production.patch\n'
+
+    def test_backend_projection_exact_registry_closure_only(self):
+        from development_agent import backend_jest_lock as b
+        m,l,w=self.lock_fixture()
+        pm,pl,pw,versions,counts=b.projection(m,l,w)
+        self.assertEqual(set(versions),b.NAMES)
+        self.assertEqual(counts,{"packages":9,"snapshots":9})
+        for forbidden in (b"file:local",b"production",b"patchedDependencies",b"postinstall",b"allowBuilds"):
+            self.assertNotIn(forbidden,pm+pl+pw)
+        self.assertIn(b"'child@1.0.0':",pl)
+        self.assertIn(b"child: 1.0.0",pl)
+        with self.assertRaises(ValueError):b.projection(m,l.replace(b"production@2.0.0: "+b"a"*64,b"child@1.0.0: "+b"a"*64),w.replace(b"production@2.0.0",b"child@1.0.0"))
+        for bad in (l.replace(b"child: 1.0.0",b"child: 2.0.0"),
+                    l.replace(b"child: 1.0.0",b"child: file:local"),
+                    l.replace(b"production@2.0.0: "+b"a"*64,b"child@1.0.0: "+b"a"*64),
+                    l.replace(b"resolution: {integrity: sha512-",b"resolution: {tarball: https://example.invalid/"),
+                    l.replace(b"  zod: 1.0.0",b"  zod: 2.0.0")):
+            with self.assertRaises(ValueError):b.projection(m,bad,w)
+
+    def test_backend_candidate_scope_and_pinned_pack(self):
+        from development_agent import backend_jest as b, backend_jest_lock as lock
+        path="backend/src/lib/amount.ts";test="backend/src/lib/__tests__/amount.unit.spec.ts"
+        protected="backend/src/lib/payment.ts"
+        data={path:b"export const twice = (x:number)=>x*2",test:b'import { twice } from "../amount"; it("twice",()=>expect(twice(3)).toBe(6))',
+              protected:b"export const value=1"}
+        inv={p:{"path":p,"type":"blob","mode":"100644","sha":blob_sha(raw),"size":len(raw)} for p,raw in data.items()}
+        versions={k:"1.0.0" for k in lock.NAMES}
+        self.assertEqual(b.candidates(inv),[(path,test)])
+        pack=b.collect("a"*40,path,test,inv,lambda r:data[r["path"]],versions)
+        self.assertEqual(pack["files"][test]["imports"],{"../amount":path})
+        self.assertEqual(pack["files"][path]["source"],data[path].decode())
+        with self.assertRaises(ValueError):b.collect("a"*40,path,test,inv,lambda r:b"changed",versions)
+        with self.assertRaises(ValueError):b.resolve(test,"../../lib/payment",inv)
+        with self.assertRaises(ValueError):b.resolve(test,"@medusajs/framework",inv)
+
+    def test_jest_actual_runner_report_and_owner_only_install(self):
+        import subprocess
+        from provision_native_vitest import INSTALL,BACKEND_INSTALL
+        self.assertIn("/ibis-native-vendor",INSTALL)
+        self.assertIn("/ibis-native-backend-jest",BACKEND_INSTALL)
+        self.assertIn("install --frozen-lockfile --ignore-scripts",BACKEND_INSTALL)
+        self.assertIn("qualify_native_jest_layout.mjs after-cleanup",BACKEND_INSTALL)
+        js=r'''
+import assert from "node:assert/strict";
+import {parseReport} from "./autonomous_original_jest.mjs";
+const file="/tmp/suite.ts", row={fullName:"original check",status:"passed"};
+const report={success:true,testResults:[{name:file,assertionResults:[row]}],
+ numTotalTests:1,numPassedTests:1,numFailedTests:0,numPendingTests:0,numTodoTests:0,
+ numRuntimeErrorTestSuites:0,numTotalTestSuites:1};
+assert.equal(parseReport(report,file,0).length,1);
+const mismatch={...report,success:false,numPassedTests:0,numFailedTests:1,testResults:[{name:file,assertionResults:[{...row,status:"failed"}]}]};
+assert.equal(parseReport(mismatch,file,1)[0].passed,false);
+for(const bad of [{...report,numPendingTests:1},{...report,numRuntimeErrorTestSuites:1},{...report,numPassedTests:0},{...report,testResults:[{name:"/tmp/other.ts",assertionResults:[row]}]}]){
+ assert.throws(()=>parseReport(bad,file,0));
+}
+assert.throws(()=>parseReport(report,file,1));
+'''
+        result=subprocess.run(["node","--input-type=module","-e",js],cwd=Path(__file__).resolve().parent,
+                              capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stderr)
