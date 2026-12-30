@@ -1800,6 +1800,12 @@ def main():
             result=NodeImageChecks(root,backend_approval["candidate"]["image"],digest(selected))(snapshot)
             backend_approval_check()
             return result
+        if backend_approval is not None:
+            ctx.backend_enrollment=backend_approval
+            ctx.backend_harness=backend_harness
+            ctx.backend_state=state
+            ctx.backend_approval_check=backend_approval_check
+            ctx.backend_check=backend_check
         rows=queue_rows(owner.database);selected=[];triaged=0;resolved={}
         # New evidence namespace, not a reset. An old admission must be
         # reconciled with its original immutable harness, never rebound here.
@@ -1983,6 +1989,8 @@ def main():
             "ci_intake_annotation_leads":len(ci_result["leads"]) if ci_result else 0,
             "ci_intake_annotation_prioritized":int(ci_lead is not None),
             "backend_original_suite_attempts":int(backend_result is not None),
+            "backend_original_preflight_deferrals":backend_result["backend_original_preflight_deferrals"] if backend_result else 0,
+            "backend_original_files_considered":backend_result["backend_original_files_considered"] if backend_result else 0,
             "backend_original_checks":backend_result["backend_original_checks"] if backend_result else 0,
             "backend_original_checks_passed":backend_result["backend_original_checks_passed"] if backend_result else 0,
             "backend_original_mismatches":int(backend_result is not None and backend_result["state"]=="backend_original_suite_mismatch"),

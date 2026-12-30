@@ -4274,3 +4274,160 @@ class BackendJestObservationTests(unittest.TestCase):
             (d/"alternate-binding.json").write_text(encode(dict(binding,prior_pack_sha256="0"*64)))
             with self.assertRaisesRegex(ValueError,"binding changed"):
                 p.prepare_enrollment(root,ctx.head,ctx.inventory,fetch,versions,harness,approval["candidate"],Mock())
+
+
+class BackendJestFrontierAndControlTests(unittest.TestCase):
+    def extended(self,n=40):
+        from types import SimpleNamespace
+        import provision_native_jest as p
+        ctx,approval,harness,fetch,pairs,receipt=BackendJestObservationTests().fixture()
+        files={}
+        for i in range(n):
+            stem=f"bounded_{i:03d}"
+            path=f"backend/src/utils/{stem}.ts"
+            test=f"backend/src/utils/__tests__/{stem}.unit.spec.ts"
+            files[path]=(f'export const {stem}=(x:number)=>x+1; '+(" "*i)).encode()
+            files[test]=f'import {{ {stem} }} from "../{stem}"; it("checks",()=>expect({stem}(1)).toBe(2))'.encode()
+        for path,raw in files.items():
+            ctx.inventory[path]={"path":path,"type":"blob","mode":"100644","sha":blob_sha(raw),"size":len(raw)}
+        old=ctx.source.blob
+        by_sha={blob_sha(raw):raw for raw in files.values()}
+        ctx.source.blob=lambda sha:by_sha[sha] if sha in by_sha else old(sha)
+        return ctx,approval,harness,lambda row:ctx.source.blob(row["sha"]),receipt
+
+    def test_expanded_frontier_keeps_old_prefix_and_skip_receipts(self):
+        from unittest.mock import Mock
+        import provision_native_jest as p
+        from development_agent.fedora import seal,read
+        ctx,approval,harness,fetch,receipt=self.extended()
+        pairs=p.observe.frontier(ctx.inventory,approval)
+        self.assertEqual(len(pairs),41)
+        self.assertFalse(set(p.observe.excluded_paths(approval)) & {x for pair in pairs for x in pair})
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);base=p.observe.location(state,ctx.head,approval["candidate"]["image"],harness)
+            p.private_dir(base.parent);p.private_dir(base)
+            # Preserve the old 32-entry namespace and never repeat any prior result.
+            old=[]
+            for entry,test in pairs[:32]:
+                d=base/digest(encode([entry,test]).encode());p.private_dir(d)
+                f=d/"summary.json";seal(f,{"state":"backend_original_suite_deferred","legacy":True})
+                old.append((f,read(f)))
+            pack=p.jest.collect(ctx.head,*pairs[32],ctx.inventory,fetch,approval["candidate"]["versions"])
+            runner=Mock(return_value=receipt(pack,"suite_passed",[True]))
+            result=p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+            self.assertEqual(result["test_path"],pairs[32][1])
+            self.assertEqual(result["backend_original_files_considered"],1)
+            runner.assert_called_once_with(unittest.mock.ANY,harness,{"A":encode(pack).encode()})
+            self.assertTrue(all(read(f)==raw for f,raw in old))
+
+    def test_batch_preflight_rejections_and_run_at_most_one(self):
+        from unittest.mock import Mock,patch
+        import provision_native_jest as p
+        ctx,approval,harness,fetch,receipt=self.extended(8)
+        pairs=p.observe.frontier(ctx.inventory,approval)
+        versions=approval["candidate"]["versions"]
+        real=p.jest.collect
+        # Three unsupported closures; next real suite executes. Later suites remain unvisited.
+        pack=real(ctx.head,*pairs[3],ctx.inventory,fetch,versions)
+        def collect(head,entry,test,inventory,get,selected_versions):
+            if (entry,test) in pairs[:3]:
+                raise ValueError("unsupported backend suite dependency: @medusajs/framework")
+            return real(head,entry,test,inventory,get,selected_versions)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(p.jest,"collect",side_effect=collect):
+            state=Path(tmp);runner=Mock(return_value=receipt(pack,"suite_passed",[True]))
+            result=p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+            self.assertEqual(result["backend_original_files_considered"],4)
+            self.assertEqual(result["backend_original_preflight_deferrals"],3)
+            self.assertEqual(result["test_path"],pairs[3][1])
+            self.assertEqual(len(list(state.rglob("summary.json"))),4)
+            self.assertEqual(len(list(state.rglob("execution-intent.json"))),1)
+            runner.assert_called_once()
+
+    def test_all_deferrals_bounded_and_unexpected_failure_stops(self):
+        from unittest.mock import Mock,patch
+        import provision_native_jest as p
+        ctx,approval,harness,_,_=self.extended(8)
+        for error,count in ((ValueError("unsupported backend suite dependency: foo"),4),
+                            (RuntimeError("guard failure"),1)):
+            with tempfile.TemporaryDirectory() as tmp,patch.object(p.jest,"collect",side_effect=error):
+                state=Path(tmp);runner=Mock()
+                result=p.observe.poll(ctx,state,approval,harness,runner,Mock(),p.private_dir)
+                self.assertEqual(result["backend_original_files_considered"],count)
+                self.assertEqual(len(list(state.rglob("summary.json"))),count)
+                self.assertFalse(list(state.rglob("execution-intent.json")))
+                runner.assert_not_called()
+
+    def control_fixture(self,tmp,mismatch=True):
+        from unittest.mock import Mock
+        import provision_native_jest as p
+        from development_agent import native_controls as nc
+        ctx,approval,harness,fetch,pairs,receipt=BackendJestObservationTests().fixture()
+        state=Path(tmp)/"state";p.private_dir(state)
+        entry,test=pairs[2];raw=fetch(ctx.inventory[entry])
+        pack=p.jest.collect(ctx.head,entry,test,ctx.inventory,fetch,approval["candidate"]["versions"])
+        observer=Mock(return_value=receipt(pack,"suite_mismatch" if mismatch else "suite_passed",[True,not mismatch]))
+        p.observe.poll(ctx,state,approval,harness,observer,Mock(),p.private_dir)
+        ctx.backend_state=state;ctx.backend_enrollment=approval;ctx.backend_harness=harness
+        ctx.backend_approval_check=Mock()
+        ctx.backend_check=Mock()
+        root=Path(tmp)/"repair";p.private_dir(root)
+        control,pin=nc.bind(ctx,root,entry,raw)
+        plan={"path":entry,"base_commit":ctx.head,nc.PIN:pin}
+        return ctx,root,control,plan,raw,receipt
+
+    def test_backend_native_control_runs_only_candidate_with_exact_original_tests(self):
+        from unittest.mock import Mock
+        from development_agent import native_controls as nc
+        from development_agent.fedora import load
+        import provision_native_jest as p
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,root,control,plan,raw,receipt=self.control_fixture(tmp)
+            self.assertEqual(control[0]["kind"],"backend_original")
+            self.assertEqual(nc.evidence(control)["baseline_passed"],1)
+            self.assertEqual(nc.verified(ctx,root,plan,raw),control)
+            candidate=raw.replace(b"+1",b"+2")
+            d=root/"attempt";p.private_dir(d)
+            def run(directory,harness,snapshot):
+                pack=json.loads(snapshot["A"]);original=control[1];entry=plan["path"]
+                self.assertEqual(pack["files"][entry]["source"].encode(),candidate)
+                self.assertEqual(pack["files"][entry]["blob"],blob_sha(candidate))
+                self.assertEqual(pack["files"][entry]["imports"],original["files"][entry]["imports"])
+                self.assertEqual({k:v for k,v in pack["files"].items() if k!=entry},
+                                 {k:v for k,v in original["files"].items() if k!=entry})
+                self.assertEqual(harness,ctx.backend_harness)
+                return receipt(pack,"suite_passed",[True,True])
+            ctx.backend_check.side_effect=run
+            outcome=nc.run(ctx,control,candidate,d,Mock())
+            self.assertEqual(outcome,{"case_count":2,"passed":2,"kind":"backend_original","partial_verification":False})
+            self.assertEqual(nc.candidate_verified(ctx,control,candidate,d),outcome)
+            ctx.backend_check.assert_called_once()
+            with self.assertRaisesRegex(ValueError,"never repeat"):
+                nc.run(ctx,control,candidate,d,Mock())
+            ctx.backend_check.assert_called_once()
+            # Approval removal cannot allow an earlier grade to settle.
+            ctx.backend_approval_check.side_effect=ValueError("approval revoked")
+            with self.assertRaisesRegex(ValueError,"approval revoked"):
+                nc.candidate_verified(ctx,control,candidate,d)
+
+    def test_backend_control_rejects_regression_changed_cases_and_tampering(self):
+        from unittest.mock import Mock
+        from development_agent import native_controls as nc
+        from development_agent.fedora import load
+        import provision_native_jest as p
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx,root,control,plan,raw,receipt=self.control_fixture(tmp,mismatch=False)
+            self.assertEqual(nc.evidence(control)["baseline_passed"],2)
+            candidate=raw.replace(b"+1",b"+2")
+            for name,state,cases in (("regression","suite_mismatch",[True,False]),("lost-case","suite_passed",[True])):
+                d=root/name;p.private_dir(d)
+                ctx.backend_check.side_effect=lambda directory,harness,snapshot:receipt(json.loads(snapshot["A"]),state,cases)
+                with self.assertRaisesRegex(ValueError,"failed, deferred, or changed case identity"):
+                    nc.run(ctx,control,candidate,d,Mock())
+            # Host identifiers in candidate do not reach native runner.
+            with self.assertRaisesRegex(ValueError,"host or mock"):
+                nc.candidate_pack(ctx,control,raw+b"; process.exit()",root)
+            # An altered original source/test observation cannot remain bound to a frozen plan.
+            observed=next(ctx.backend_state.rglob("summary.json"))
+            observed.write_text(encode(dict(load(observed),backend_original_checks_passed=0)))
+            with self.assertRaisesRegex(ValueError,"outcome/source"):
+                nc.verified(ctx,root,plan,raw)

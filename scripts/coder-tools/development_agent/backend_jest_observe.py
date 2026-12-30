@@ -14,7 +14,8 @@ from .source_reads import ReadThrottled, private_file
 APPROVAL=Path("/etc/ibis-native-jest.json")
 SCHEMA=1
 DIRECTORY="backend-original-jest-v1"
-MAX_OBSERVATIONS=32
+MAX_OBSERVATIONS=256
+MAX_PREFLIGHTS=4
 
 
 def proof_pack(pack,intent,head,inventory,versions,harness,image):
@@ -105,11 +106,15 @@ def safe_sources(pack):
 
 
 def poll(ctx,state,value,harness,runner,current,private_dir):
-    """One fresh suite or one durable settlement, after existing work priority."""
+    """Up to four preflight candidates, at most one fresh execution or settlement."""
     if value is None:return None
     image=value["candidate"]["image"];versions=value["candidate"]["versions"]
     root=location(state,ctx.head,image,harness)
     for d in (root.parent,root):private_dir(d)
+    preflight_deferrals=0;last=None
+    def cycle(data):
+        return {**data,"backend_original_preflight_deferrals":preflight_deferrals,
+                "backend_original_files_considered":preflight_deferrals+int(last is not data)}
     for entry,test in frontier(ctx.inventory,value):
         directory=root/digest(encode([entry,test]).encode())
         private_dir(directory)
@@ -128,7 +133,7 @@ def poll(ctx,state,value,harness,runner,current,private_dir):
         try:
             if intent.exists() or intent.is_symlink():
                 if not (directory/"receipt.json").exists():
-                    return close("backend_original_suite_deferred","uncertain prior execution; never repeat")
+                    return cycle(close("backend_original_suite_deferred","uncertain prior execution; never repeat"))
                 receipt=load_execution(directory,ctx,value,harness,entry,test)
             else:
                 require(not (directory/"receipt.json").exists() and not (directory/"receipt.json").is_symlink(),
@@ -151,15 +156,28 @@ def poll(ctx,state,value,harness,runner,current,private_dir):
                         "backend native inputs changed")
                 seal(directory/"receipt.json",receipt)
             current()
-            return close({"suite_passed":"backend_original_suite_passed","suite_mismatch":"backend_original_suite_mismatch",
-                          "deferred":"backend_original_suite_deferred"}[receipt["state"]],receipt["reason"],receipt)
+            return cycle(close({"suite_passed":"backend_original_suite_passed","suite_mismatch":"backend_original_suite_mismatch",
+                          "deferred":"backend_original_suite_deferred"}[receipt["state"]],receipt["reason"],receipt))
         except ReadThrottled:
             # No summary until a saved receipt can be settled against live head.
             # The intent prevents re-execution on a later cycle.
             raise
         except (RuntimeError,ValueError,KeyError,TypeError,IndexError,OSError,subprocess.TimeoutExpired) as exc:
-            return close("backend_original_suite_deferred",type(exc).__name__+": "+str(exc)[:200])
-    return None
+            data=close("backend_original_suite_deferred",type(exc).__name__+": "+str(exc)[:200])
+            # Only fast source-policy rejections BEFORE execution intent are
+            # batched. A guard, runner, I/O or approval failure ends the cycle.
+            if (isinstance(exc,ValueError) and not intent.exists() and not intent.is_symlink()
+                    and not (directory/"request-pack.json").exists()
+                    and not (directory/"request-pack.json").is_symlink()
+                    and str(exc).startswith(("unsupported backend suite dependency",
+                        "missing, ambiguous or protected backend suite import",
+                        "backend suite closure ", "backend test does not import exact source",
+                        "backend suite protected source", "backend suite overlaps owner probe",
+                        "backend mock or host dependency"))):
+                preflight_deferrals+=1;last=data
+                if preflight_deferrals<MAX_PREFLIGHTS:continue
+            return cycle(data)
+    return cycle(last) if last is not None else None
 
 
 def mismatch_lead(ctx,state,value,harness,audits):

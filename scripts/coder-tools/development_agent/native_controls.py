@@ -5,7 +5,8 @@ independent red oracle. Preserve original test and dependency bytes. No new
 test execution authority, package installation, model-authored test changes
 or repository writes.
 """
-from . import helper_projection as helper, original_suite as suite
+from . import helper_projection as helper, original_suite as suite, backend_jest_observe as backend
+from .source_reads import private_file
 from .draft_publisher import blob_sha
 from .fedora import load, read, seal
 from .prepared import require
@@ -70,13 +71,18 @@ def locked(ctx, root, summary):
     return versions
 
 
-def runner_evidence(ctx, d, pack):
+def runner_evidence(ctx, d, pack, *, harness=None, image=None):
     private_directory(d)
+    if harness is not None:
+        for name in ("test.mjs","request-pack.json","execution-intent.json","receipt.json"):
+            private_file(d/name)
+    else:
+        harness,image=ctx.native_harness,ctx.original_suite_image
     raw = encode(pack).encode()
-    require(read(d / "request-pack.json") == raw and read(d / "test.mjs") == ctx.native_harness
+    require(read(d / "request-pack.json") == raw and read(d / "test.mjs") == harness
             and load(d / "execution-intent.json") == {
-                "sha256": digest(raw), "image": ctx.original_suite_image,
-                "harness_sha256": digest(ctx.native_harness)}, "native control runner input binding")
+                "sha256": digest(raw), "image": image,
+                "harness_sha256": digest(harness)}, "native control runner input binding")
     return suite.validate_receipt(load(d / "receipt.json"), raw, pack)
 
 
@@ -93,7 +99,44 @@ def projection_evidence(ctx, d, entry, test, source, test_raw):
     return receipt, projected
 
 
+def backend_context(ctx):
+    return getattr(ctx,"backend_enrollment",None) is not None
+
+
+def backend_root(ctx):
+    return backend.location(ctx.backend_state,ctx.head,ctx.backend_enrollment["candidate"]["image"],ctx.backend_harness)
+
+
+def backend_observation(ctx,entry,test,source):
+    require(backend_context(ctx),"backend native control not enrolled")
+    ctx.backend_approval_check()
+    value=ctx.backend_enrollment;harness=ctx.backend_harness
+    require((entry,test) in backend.frontier(ctx.inventory,value),"backend native control scope")
+    d=private_directory(backend_root(ctx)/digest(encode([entry,test]).encode()))
+    private_file(d/"summary.json")
+    summary=load(d/"summary.json")
+    require(all(summary.get(k)==v for k,v in backend.binding(ctx,value,harness,entry,test).items()),
+            "backend native control summary binding")
+    receipt=backend.load_execution(d,ctx,value,harness,entry,test)
+    pack=load(d/"request-pack.json")
+    require(receipt["state"] in ("suite_passed","suite_mismatch")
+            and summary["state"]=="backend_original_"+receipt["state"]
+            and summary["backend_original_checks"]==len(receipt["cases"])
+            and summary["backend_original_checks_passed"]==sum(c["passed"] for c in receipt["cases"])
+            and pack["files"][entry]["source"].encode()==source,
+            "backend native control outcome/source")
+    binding={"kind":"backend_original","head":ctx.head,"path":entry,"test":test,
+             "source_sha256":digest(source),"image":value["candidate"]["image"],
+             "harness_sha256":digest(harness),"extractor_sha256":None,
+             "enrollment_sha256":digest(encode(value).encode()),
+             "summary_sha256":digest(read(d/"summary.json")),"pack_sha256":digest(encode(pack).encode()),
+             "receipt_sha256":digest(encode(receipt).encode()),"names":[],
+             "baseline_cases":receipt["cases"],"partial_verification":False}
+    return binding,pack
+
+
 def observation(ctx, entry, test, kind, source):
+    if kind=="backend_original":return backend_observation(ctx,entry,test,source)
     require(context(ctx) and kind in ("original", "helper"), "native control not enrolled")
     require((entry, test) in suite.candidates(ctx.inventory)[:suite.MAX_SUITES]
             and suite.exact(ctx.inventory[entry], lambda _: source, suite.MAX_FILE) == source,
@@ -166,6 +209,19 @@ def bind(ctx, root, entry, source):
         bound = observation(ctx, entry, old["test"], old["kind"], source)
         require(bound[0] == old, "frozen native control changed")
         return bound, digest(read(marker))
+    if backend_context(ctx) and entry.startswith("backend/src/"):
+        pairs=[(path,test) for path,test in backend.frontier(ctx.inventory,ctx.backend_enrollment) if path==entry]
+        base=backend_root(ctx)
+        for wanted in ("backend_original_suite_mismatch","backend_original_suite_passed"):
+            for path,test in pairs:
+                d=base/digest(encode([path,test]).encode())
+                if not (d/"summary.json").is_file():continue
+                private_directory(d);private_file(d/"summary.json")
+                if load(d/"summary.json").get("state")!=wanted:continue
+                bound=backend_observation(ctx,entry,test,source)
+                seal(marker,bound[0])
+                return bound,digest(read(marker))
+        return None,None
     if not context(ctx) or not entry.startswith(suite.PREFIX):
         return None, None
     base, identity = root_for(ctx)
@@ -224,8 +280,11 @@ def candidate_pack(ctx, control, candidate, d):
         return helper.pack(ctx.head, entry, test, projected, test_raw, receipt, original["versions"])
     source = candidate.decode()
     require(0 < len(candidate) <= suite.MAX_FILE, "native candidate size")
-    return {**original, "files": {**original["files"], entry: {**original["files"][entry],
+    pack={**original, "files": {**original["files"], entry: {**original["files"][entry],
                    "source": source, "blob": blob_sha(candidate)}}}
+    if binding["kind"]=="backend_original":
+        require(backend.safe_sources(pack),"backend native candidate host or mock dependency")
+    return pack
 
 
 def candidate_verified(ctx, control, candidate, d):
@@ -233,7 +292,15 @@ def candidate_verified(ctx, control, candidate, d):
     require(load(d / "binding.json") == {"control_sha256": digest(encode(control[0]).encode()),
            "candidate_sha256": digest(candidate)}, "native candidate binding")
     pack = candidate_pack(ctx, control, candidate, d)
-    receipt = runner_evidence(ctx, d / "runner", pack)
+    if control[0]["kind"]=="backend_original":
+        ctx.backend_approval_check()
+        require(control[0]["image"]==ctx.backend_enrollment["candidate"]["image"]
+                and control[0]["harness_sha256"]==digest(ctx.backend_harness)
+                and control[0]["enrollment_sha256"]==digest(encode(ctx.backend_enrollment).encode()),
+                "backend native candidate enrollment changed")
+        receipt=runner_evidence(ctx,d/"runner",pack,harness=ctx.backend_harness,image=control[0]["image"])
+    else:
+        receipt=runner_evidence(ctx,d/"runner",pack)
     baseline_ids = {c["id"] for c in control[0]["baseline_cases"]}
     require(receipt["state"] == "suite_passed" and {c["id"] for c in receipt["cases"]} == baseline_ids,
             "native repository tests failed, deferred, or changed case identity")
@@ -269,12 +336,20 @@ def run(ctx, control, candidate, d, check):
     pack = candidate_pack(ctx, control, candidate, d)
     raw = encode(pack).encode()
     runner = d / "runner"; runner.mkdir(mode=0o700)
-    frozen(runner / "test.mjs", ctx.native_harness)
+    if binding["kind"]=="backend_original":
+        ctx.backend_approval_check()
+        harness,image,execute=ctx.backend_harness,ctx.backend_enrollment["candidate"]["image"],ctx.backend_check
+        require(binding["image"]==image and binding["harness_sha256"]==digest(harness)
+                and binding["enrollment_sha256"]==digest(encode(ctx.backend_enrollment).encode()),
+                "backend native candidate enrollment changed")
+    else:
+        harness,image,execute=ctx.native_harness,ctx.original_suite_image,ctx.original_suite_test
+    frozen(runner / "test.mjs", harness)
     frozen(runner / "request-pack.json", raw)
-    seal(runner / "execution-intent.json", {"sha256": digest(raw), "image": ctx.original_suite_image,
-                                           "harness_sha256": digest(ctx.native_harness)})
+    seal(runner / "execution-intent.json", {"sha256": digest(raw), "image": image,
+                                           "harness_sha256": digest(harness)})
     check()
-    receipt = suite.validate_receipt(ctx.original_suite_test(runner, ctx.native_harness, {"A": raw}), raw, pack)
+    receipt = suite.validate_receipt(execute(runner, harness, {"A": raw}), raw, pack)
     check()
     seal(runner / "receipt.json", receipt)
     return candidate_verified(ctx, control, candidate, d)
