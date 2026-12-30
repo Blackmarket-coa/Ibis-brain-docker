@@ -4431,3 +4431,146 @@ class BackendJestFrontierAndControlTests(unittest.TestCase):
             observed.write_text(encode(dict(load(observed),backend_original_checks_passed=0)))
             with self.assertRaisesRegex(ValueError,"outcome/source"):
                 nc.verified(ctx,root,plan,raw)
+
+
+class SourceSnapshotTests(unittest.TestCase):
+    def fixture(self):
+        from development_agent import source_snapshot as ss
+        head="a"*40;tree="b"*40
+        entry="backend/src/utils/example.ts"
+        test="backend/src/utils/__tests__/example.unit.spec.ts"
+        files={entry:b"export const example = (x:number)=>x+1;",
+               test:b'import { example } from "../example"; it("check",()=>expect(example(1)).toBe(2));'}
+        for name in ss.lock.SOURCE_FILES:files[ss.lock.PROJECT+"/"+name]=("fixture "+name).encode()
+        files["backend/src/lib/payment-secret.ts"]=b"excluded protected fixture"
+        files["storefront/public/image.png"]=b"unrelated asset"
+        inventory={p:{"path":p,"type":"blob","mode":"100644","sha":blob_sha(raw),"size":len(raw)}
+                   for p,raw in files.items()}
+        return head,tree,entry,test,files,inventory
+
+    def archive(self,path,head,files,extra=None):
+        from io import BytesIO
+        import tarfile
+        from development_agent import source_snapshot as ss
+        prefix=ss.REPO.split("/")[1]+"-"+head
+        with tarfile.open(path,"w:gz") as tar:
+            root=tarfile.TarInfo(prefix);root.type=tarfile.DIRTYPE;tar.addfile(root)
+            for name,raw in files.items():
+                t=tarfile.TarInfo(prefix+"/"+name);t.size=len(raw);tar.addfile(t,BytesIO(raw))
+            if extra:extra(tar,prefix)
+        path.chmod(0o600)
+        raw=path.read_bytes()
+        return digest(raw),len(raw)
+
+    def test_snapshot_import_and_exact_cache_blob_usage(self):
+        from development_agent import source_snapshot as ss
+        from development_agent.source_reads import CachedSource,SourceCooldown
+        from unittest.mock import Mock
+        head,tree,entry,test,files,inv=self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);root=ss.location(state,head,tree);root.parent.mkdir(mode=0o700);root.mkdir(mode=0o700)
+            archive=state/"archive.gz";info=self.archive(archive,head,files)
+            result=ss.ingest(archive,root,head,tree,inv,info)
+            self.assertEqual(result.manifest["paths"],5)
+            self.assertEqual(result.blob(inv[entry]["sha"]),files[entry])
+            self.assertIsNone(result.blob(inv["backend/src/lib/payment-secret.ts"]["sha"]))
+            self.assertIsNone(ss.open_snapshot(state,"c"*40,tree,inv))
+            upstream=Mock();upstream.ref.return_value=head;upstream.blob.return_value=b"network-only"
+            source=CachedSource(upstream,state/"cache",SourceCooldown(state/"cool.json"),max_entries=0)
+            source.local_snapshot=ss.open_snapshot(state,head,tree,inv)
+            self.assertEqual(source.ref("main"),head)
+            self.assertEqual(source.blob(inv[test]["sha"]),files[test])
+            self.assertEqual(source.snapshot_blob_hits,1)
+            self.assertEqual(source.api_blob_requests,0)
+            upstream.blob.assert_not_called()
+            self.assertEqual(source.blob(blob_sha(b"network-only")),b"network-only")
+            self.assertEqual(source.api_blob_requests,1)
+            # Corruption must fail closed rather than silently fall back to API.
+            (root/"objects"/inv[entry]["sha"]).write_bytes(b"tamper")
+            with self.assertRaisesRegex(ValueError,"blob identity"):source.blob(inv[entry]["sha"])
+            upstream.blob.assert_called_once()
+
+    def test_reject_tampered_missing_duplicate_and_link_members(self):
+        import tarfile
+        from io import BytesIO
+        from development_agent import source_snapshot as ss
+        head,tree,entry,test,files,inv=self.fixture()
+        for variant in ("tampered","missing","duplicate","link","traversal"):
+            with tempfile.TemporaryDirectory() as tmp:
+                state=Path(tmp);root=ss.location(state,head,tree);root.parent.mkdir(mode=0o700);root.mkdir(mode=0o700)
+                archive=state/"archive.gz";selected=dict(files)
+                extra=None
+                if variant=="tampered":selected[entry]=b"x"*len(files[entry])
+                elif variant=="missing":selected.pop(test)
+                elif variant=="duplicate":
+                    def extra(tar,prefix):
+                        t=tarfile.TarInfo(prefix+"/"+test);t.size=len(files[test]);tar.addfile(t,BytesIO(files[test]))
+                elif variant=="link":
+                    selected.pop(test)
+                    def extra(tar,prefix):
+                        t=tarfile.TarInfo(prefix+"/"+test);t.type=tarfile.SYMTYPE;t.linkname="/etc/passwd";tar.addfile(t)
+                else:
+                    def extra(tar,prefix):
+                        t=tarfile.TarInfo(prefix+"/../escape");t.size=1;tar.addfile(t,BytesIO(b"x"))
+                info=self.archive(archive,head,selected,extra)
+                with self.assertRaises(ValueError):ss.ingest(archive,root,head,tree,inv,info)
+                self.assertFalse((root/"manifest.json").exists())
+                self.assertFalse((state/"escape").exists())
+
+    def test_snapshot_manifest_must_match_current_inventory(self):
+        from development_agent import source_snapshot as ss
+        from development_agent.fedora import load
+        head,tree,entry,test,files,inv=self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);root=ss.location(state,head,tree);root.parent.mkdir(mode=0o700);root.mkdir(mode=0o700)
+            archive=state/"archive.gz";ss.ingest(archive,root,head,tree,inv,self.archive(archive,head,files))
+            manifest=root/"manifest.json";m=load(manifest)
+            manifest.write_text(encode(dict(m,head="c"*40)))
+            with self.assertRaisesRegex(ValueError,"manifest identity"):ss.open_snapshot(state,head,tree,inv)
+            manifest.write_text(encode(m))
+            changed=dict(inv);changed[test]=dict(inv[test],sha="4"*40)
+            with self.assertRaisesRegex(ValueError,"manifest identity"):ss.open_snapshot(state,head,tree,changed)
+
+    def test_owner_prepare_obeys_cooldown_and_publish_only_on_current_head(self):
+        import provision_source_snapshot as p
+        from development_agent.source_reads import SourceCooldown,ReadThrottled
+        from unittest.mock import Mock
+        head,tree,entry,test,files,inv=self.fixture()
+        source=Mock();source.ref.return_value=head
+        source.commit.return_value={"sha":head,"tree":{"sha":tree}}
+        source.tree.return_value={"sha":tree,"truncated":False,"tree":list(inv.values())}
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);clock=[100]
+            cooldown=SourceCooldown(state/"cool.json",now=lambda:clock[0])
+            d=Mock(side_effect=lambda h,path,guard:self.archive(path,h,files))
+            cooldown.until=200
+            with self.assertRaises(ReadThrottled):p.prepare(state,source,cooldown,Mock(),download=d)
+            d.assert_not_called();source.ref.assert_not_called()
+            clock[0]=201
+            source.ref.side_effect=[head,"c"*40]
+            with self.assertRaisesRegex(ValueError,"head changed"):p.prepare(state,source,cooldown,Mock(),download=d)
+            self.assertFalse(p.snap.location(state,head,tree).exists())
+            source.ref.side_effect=None
+            result=p.prepare(state,source,cooldown,Mock(),download=d)
+            self.assertEqual(result.manifest["head"],head)
+            self.assertTrue(p.snap.location(state,head,tree).is_dir())
+            # Existing exact snapshot is revalidated without bulk transfer.
+            self.assertEqual(p.prepare(state,source,cooldown,Mock(),download=d).manifest,result.manifest)
+            self.assertEqual(d.call_count,2)
+
+    def test_snapshot_archive_response_bounds_and_no_redirect(self):
+        from development_agent import source_snapshot as ss
+        from unittest.mock import Mock
+        head="a"*40
+        response=Mock(status=200);response.getheader.return_value=str(ss.MAX_COMPRESSED+1)
+        connect=Mock();conn=connect.return_value;conn.getresponse.return_value=response
+        with tempfile.TemporaryDirectory() as tmp:
+            dest=Path(tmp)/"archive.gz"
+            with self.assertRaisesRegex(ValueError,"archive size"):ss.download(head,dest,Mock(),connect=connect)
+            conn.request.assert_called_once_with("GET","/"+ss.REPO+"/tar.gz/"+head,
+                         headers={"User-Agent":"ibis-private-source-snapshot","Accept":"application/gzip"})
+            self.assertFalse(dest.exists())
+            response.status=302
+            with self.assertRaises(RuntimeError):ss.download(head,dest,Mock(),connect=connect)
+            response.status=200;response.getheader.return_value="3";response.read.side_effect=[b"abc",b""]
+            self.assertEqual(ss.download(head,dest,Mock(),connect=connect),(digest(b"abc"),3))

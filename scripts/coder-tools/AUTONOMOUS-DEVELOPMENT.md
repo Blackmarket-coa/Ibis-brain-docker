@@ -1013,3 +1013,53 @@ patch, independent runner or separate reviewer. No auto-deployment, FBM writes,
 or production changes. No image rebuild or enrollment replacement is needed
 for this upgrade because the approved runtime and harness are unchanged.
 Old dependency-blocked results remain deferred, not repaired or reset.
+
+### BF: owner-prepared, verified local backend source snapshot
+
+Repeated per-blob GitHub requests can exhaust the public API quota even on
+cycles that make no inference requests. The optional owner-only preparation
+uses one bounded public archive download of the verified FBM `main` commit
+after the existing shared cooldown has expired, then retains only the exact
+backend source closure allowlist, related unit test paths, and pinned backend
+runner input files. In the observed pinned inventory, the eligible backend
+source/test selection is roughly 4.4 MiB before the three runner input files.
+
+Run as the existing non-root IBIS operator, while the autonomous timer is
+stopped and the shared worker lease is free:
+
+```sh
+python3 -B provision_source_snapshot.py --owner-prepare
+```
+
+Preparation uses the normal discovery/production/resource guards, exact live
+head and complete tree verification and shared persisted GitHub cooldown.
+It performs at most one credential-free HTTPS archive request to the fixed
+FBM repository/commit (no redirect or alternative transport), with bounded
+download and expanded archive quotas. It never extracts an archive member
+to its supplied filesystem path, imports source code, installs dependencies
+or runs tests. Selected regular members must match the corresponding pinned
+tree's size and Git blob hash; missing, duplicate, linked or altered selected
+members fail closed. The compressed archive is temporary. Only the bounded
+verified object set and manifest are durably published, after a fresh live
+head check. Exact existing snapshots are revalidated rather than downloaded
+again. Interrupted preparation cannot publish a partial snapshot. A
+two-directory retention bound requires owner review before further builds;
+no cache deletion is automated.
+
+At startup, the worker can open the private
+`source-snapshots-v1/<head>-<tree>/` snapshot only for the exact current
+pinned tree. Every requested object is independently size/hash checked on
+read. Existing ordinary cache hits remain preferred; an available verified
+snapshot object satisfies a cache miss locally. A missing object uses the
+normal API path under the existing cooldown (not a second transport).
+Corrupt objects cannot silently fall back to remote reads. The snapshot does
+not expand source navigation, dependency/test scope, execution, admission,
+publication or production authority. All live ref checks and cooldown honors
+remain unchanged. Head changes require a new owner preparation; old
+snapshots are never rebound.
+
+Cycle metrics: `source_snapshot_active`, `source_snapshot_blob_hits`,
+`source_api_blob_requests`. Measure actual request reduction on the Fedora
+host before claiming a performance improvement. A large or incompatible
+archive can be deferred safely; in that event the existing cache/normal API
+workflow remains available.

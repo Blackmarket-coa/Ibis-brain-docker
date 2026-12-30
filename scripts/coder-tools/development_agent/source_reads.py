@@ -94,6 +94,8 @@ class CachedSource:
         require(self.root.resolve()==self.root and stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid()
                 and s.st_mode&0o077==0,"private owned source cache required")
         self.max_bytes,self.max_entries=max_bytes,max_entries
+        self.local_snapshot=None
+        self.snapshot_blob_hits=0;self.api_blob_requests=0
         files=list(self.root.iterdir())
         self.used_entries=len(files)
         self.used_bytes=sum(p.lstat().st_size for p in files)
@@ -150,7 +152,13 @@ class CachedSource:
         path=self._path("blob",sha)
         raw=self._read(path,MAX_FILE)
         cached=raw is not None
-        if not cached:raw=self.cooldown.call(self.upstream.blob,sha)
+        if not cached and self.local_snapshot is not None:
+            raw=self.local_snapshot.blob(sha)
+            if raw is not None:self.snapshot_blob_hits+=1
+        if raw is None:
+            self.cooldown.check()
+            self.api_blob_requests+=1
+            raw=self.cooldown.call(self.upstream.blob,sha)
         require(type(raw) is bytes and 0<len(raw)<=MAX_FILE and blob_sha(raw)==sha,"source blob identity")
         if not cached:self._save(path,raw)
         return raw

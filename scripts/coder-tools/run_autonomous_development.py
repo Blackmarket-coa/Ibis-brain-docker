@@ -25,7 +25,7 @@ from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
 from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection, native_controls
-from development_agent import ci_intake, backend_jest_observe as backend_observe
+from development_agent import ci_intake, backend_jest_observe as backend_observe, source_snapshot
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1740,6 +1740,15 @@ def main():
             source_defer_event(exc);return
         require(tree["truncated"] is False and tree["sha"]==commit["tree"]["sha"],"complete pinned source tree")
         inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
+        try:
+            source.local_snapshot=source_snapshot.open_snapshot(state,head,tree["sha"],inventory)
+        except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
+            # An invalid snapshot cannot provide source bytes. Fall back only
+            # to the existing verified cache / normal cooldown-bound API.
+            print(encode({"stage":"BF","state":"source_snapshot_unavailable",
+                          "base_commit":head,"reason":type(exc).__name__+": "+str(exc)[:160],
+                          "verified_repairs":0,"github_writes":False,"production_modified":False,
+                          "deployment_authorized":False}),flush=True)
         legacy_harness=(HERE/"autonomous_test.mjs").read_bytes()
         diagnostic_harness=(HERE/"autonomous_test_diagnostics.mjs").read_bytes()
         interaction_harness=(HERE/"autonomous_test_interactions.mjs").read_bytes()
@@ -1984,6 +1993,9 @@ def main():
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "source_snapshot_active":source.local_snapshot is not None,
+            "source_snapshot_blob_hits":source.snapshot_blob_hits,
+            "source_api_blob_requests":source.api_blob_requests,
             "ci_intake_attempts":int(ci_result is not None),
             "ci_intake_current_failures":sum(x["state"]=="current_failure" for x in ci_result["observations"]) if ci_result else 0,
             "ci_intake_annotation_leads":len(ci_result["leads"]) if ci_result else 0,
