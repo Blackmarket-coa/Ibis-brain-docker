@@ -4591,9 +4591,14 @@ class LocalGitSourceTests(unittest.TestCase):
         git("config","user.name","IBIS Fixture",cwd=self.work)
         git("config","user.email","fixture@example.invalid",cwd=self.work)
         (self.work/"old.txt").write_text("history")
+        (self.work/"keep.ts").write_text("export const keep = 1\n")
+        (self.work/"change.ts").write_text("export const n = 1\n")
+        (self.work/"move.ts").write_text("export const move = 1\n")
         git("add",".",cwd=self.work);git("commit","-m","first",cwd=self.work)
         self.old=git("rev-parse","HEAD",cwd=self.work)
         (self.work/"old.txt").unlink()
+        (self.work/"change.ts").write_text("export const n = 2\n")
+        (self.work/"move.ts").rename(self.work/"renamed.ts")
         (self.work/"backend").mkdir()
         (self.work/"backend/source.ts").write_bytes(b"export const n=1\n")
         (self.work/"backend/empty").touch()
@@ -4681,3 +4686,48 @@ class LocalGitSourceTests(unittest.TestCase):
             with self.assertRaises(ReadThrottled):
                 poll_ci_lane(None,None,{},None,[],None,cooldown,None)
         self.assertEqual(source.ref("main"),self.head)
+
+
+    def private_source(self):
+        self.approval.write_text(json.dumps({**self.record,"schema":2,"public_head":self.old}))
+        return self.source()
+
+    def test_private_head_excludes_changed_paths_and_blob_reads(self):
+        source=self.private_source()
+        self.assertTrue(source.private)
+        tree=source.tree(source.commit(self.head)["tree"]["sha"])
+        rows={r["path"]:r for r in tree["tree"]}
+        self.assertEqual(source.excluded,{"old.txt","backend/source.ts","backend/empty","backend/link","change.ts","move.ts","renamed.ts"})
+        self.assertEqual(set(source.inventory(tree)),{"keep.ts"})
+        self.assertEqual(source.blob(rows["keep.ts"]["sha"]),b"export const keep = 1\n")
+        for path in ("backend/source.ts","change.ts","renamed.ts"):
+            with self.assertRaisesRegex(ValueError,"outside enrolled"):
+                source.blob(rows[path]["sha"])
+        self.assertEqual(source.api_blob_requests,0)
+
+    def test_private_baseline_must_be_ancestor_and_exact_schema(self):
+        self.approval.write_text(json.dumps({**self.record,"schema":2,"public_head":self.head}))
+        with self.assertRaisesRegex(ValueError,"private local Git approval schema"):self.source()
+        self.git("--git-dir="+str(self.repo),"update-ref","refs/heads/main",self.old)
+        self.approval.write_text(json.dumps({**self.record,"head":self.old,"schema":2,"public_head":self.head}))
+        with self.assertRaisesRegex(ValueError,"local Git read failed"):self.source()
+
+    def test_private_worker_disables_remote_metadata_and_skips_remote_queue(self):
+        from unittest.mock import Mock,patch
+        from run_autonomous_development import metadata_api,poll_ci_lane,pending_rows,signal_data
+        source=self.private_source()
+        cooldown=Mock()
+        with patch("run_autonomous_development.PublicGitHub") as remote, patch("run_autonomous_development.ci_intake.poll") as poll:
+            api=metadata_api(cooldown,source)
+            remote.assert_not_called()
+            self.assertEqual(poll_ci_lane(None,api,{},None,[],None,cooldown,source),(None,None))
+            poll.assert_not_called();cooldown.check.assert_not_called()
+            with self.assertRaisesRegex(ValueError,"remote metadata disabled"):
+                api.get(REPO,"/issues/1")
+            with self.assertRaisesRegex(ValueError,"remote issue metadata disabled"):
+                signal_data({"instruction":"Investigate open GitHub issue "+REPO+"#1."},api,source,{})
+        prefixes=("Investigate open GitHub issue ","Review an unchecked planning item ","Audit")
+        rows={"a":{"instruction":prefixes[0]+"foo","status":"paused","admitted":0},
+              "b":{"instruction":prefixes[1]+"bar","status":"paused","admitted":0}}
+        self.assertEqual([r[1] for r in pending_rows(rows,lambda k:self.root/k,prefixes,private=True)],["b"])
+        self.assertEqual([r[1] for r in pending_rows(rows,lambda k:self.root/k,prefixes)],["b","a"])

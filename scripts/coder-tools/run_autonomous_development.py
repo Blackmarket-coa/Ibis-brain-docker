@@ -195,6 +195,7 @@ def signal_data(row, api, source, inventory):
     text=row["instruction"]
     m=re.fullmatch(r"Investigate open GitHub issue "+re.escape(REPO)+r"#([1-9][0-9]*)\.",text)
     if m:
+        require(getattr(source,"private",False) is not True,"private source: remote issue metadata disabled")
         n=int(m.group(1));value=api.get(REPO,"/issues/"+str(n))
         require(value.get("state")=="open" and value.get("number")==n and "pull_request" not in value,
                 "issue no longer open")
@@ -882,7 +883,21 @@ def source_defer_event(exc,request=None):
                   "production_modified":False,"deployment_authorized":False}),flush=True)
 
 
+class PrivateMetadata:
+    """No outbound GitHub metadata transport for private source cycles."""
+    def get(self,*args,**kwargs):
+        raise ValueError("private source: remote metadata disabled")
+
+
+def metadata_api(cooldown,local_source):
+    if local_source is not None and local_source.private:
+        return PrivateMetadata()
+    return PublicGitHub(cooldown)
+
+
 def poll_ci_lane(ctx,api,rows,state,audits,private_dir,cooldown,local_source):
+    if local_source is not None and local_source.private:
+        return None,None
     if local_source is None:
         return ci_intake.poll(ctx,api,rows,state,audits,private_dir)
     # Do not even create a remote scan intent during an existing cooldown.
@@ -897,11 +912,12 @@ def poll_ci_lane(ctx,api,rows,state,audits,private_dir,cooldown,local_source):
         return None,None
 
 
-def pending_rows(rows,result_root,supported_prefixes):
+def pending_rows(rows,result_root,supported_prefixes,*,private=False):
     # Prioritize without fetching mutable issue bodies for unselected work.
     # Selected issues are always checked live and triaged before model calls.
     selected=[]
     for request,row in sorted(rows.items()):
+        if private and row["instruction"].startswith(supported_prefixes[0]):continue
         root=result_root(request);own=(root/"plan.json").is_file()
         if (root/"summary.json").exists():continue
         if row["admitted"]:
@@ -1750,13 +1766,15 @@ def main():
         cooldown=SourceCooldown(state/"source-cooldown.json")
         local_source=local_git_source.approved()
         source=local_source if local_source is not None else CachedSource(PublicSource(),state/"source-cache",cooldown)
-        api=PublicGitHub(cooldown)
+        api=metadata_api(cooldown,local_source)
+        private_source=local_source is not None and local_source.private
         try:
             head=source.ref("main");commit=source.commit(head);tree=source.tree(commit["tree"]["sha"])
         except ReadThrottled as exc:
             source_defer_event(exc);return
         require(tree["truncated"] is False and tree["sha"]==commit["tree"]["sha"],"complete pinned source tree")
-        inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
+        inventory=(local_source.inventory(tree) if local_source is not None else
+                   {r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"})
         try:
             if local_source is None:
                 source.local_snapshot=source_snapshot.open_snapshot(state,head,tree["sha"],inventory)
@@ -1876,7 +1894,7 @@ def main():
         # Triage selected work before any model asks. Never fetch every issue
         # body merely to rank a cycle that can process at most one queued item.
         try:
-            selected=pending_rows(rows,result_root,supported_prefixes)
+            selected=pending_rows(rows,result_root,supported_prefixes,private=private_source)
             eligible=len(selected)
             # Resume existing work first; reserve one slot for proactive
             # source inspection regardless of the discovery backlog.
@@ -2013,6 +2031,9 @@ def main():
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
             "source_authority":"owner_enrolled_local_git" if local_source is not None else "github_public",
+            "source_visibility":"private_restricted" if private_source else "public",
+            "private_excluded_paths":len(local_source.excluded) if private_source else 0,
+            "source_remote_metadata_enabled":not private_source,
             "source_local_git_reads":local_source.local_git_reads if local_source is not None else 0,
             "source_snapshot_active":source.local_snapshot is not None,
             "source_snapshot_blob_hits":source.snapshot_blob_hits,

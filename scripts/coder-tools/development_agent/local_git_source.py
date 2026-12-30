@@ -32,10 +32,17 @@ def approval(path,uid):
     s=trusted(path,uid)
     require(s.st_size<=MAX_APPROVAL,"local Git approval size")
     data=json.loads(path.read_bytes())
-    require(type(data) is dict and set(data)=={"schema","repository","head"}
-            and data["schema"]==1 and data["repository"]==REPO
-            and type(data["head"]) is str and SHA.fullmatch(data["head"]),
-            "local Git approval schema")
+    require(type(data) is dict and type(data.get("schema")) is int
+            and data.get("repository")==REPO and type(data.get("head")) is str
+            and SHA.fullmatch(data["head"]), "local Git approval schema")
+    if data["schema"]==1:
+        require(set(data)=={"schema","repository","head"},"local Git approval schema")
+    elif data["schema"]==2:
+        require(set(data)=={"schema","repository","head","public_head"}
+                and type(data["public_head"]) is str and SHA.fullmatch(data["public_head"])
+                and data["public_head"]!=data["head"],"private local Git approval schema")
+    else:
+        require(False,"local Git approval schema")
     return data
 
 
@@ -54,6 +61,8 @@ class LocalGitSource:
         self.repo=Path(repo);self.record=record;self.check=check;self.uid=uid
         self.local_snapshot=None;self.snapshot_blob_hits=0;self.api_blob_requests=0
         self.local_git_reads=0;self.seen=set();self.allowed=None;self.tree_id=None
+        self.private=record["schema"]==2
+        self.excluded=set()
         trusted(self.repo.parent,uid,True);trusted(self.repo,uid,True)
         for name in ("HEAD","config"):trusted(self.repo/name,uid)
         for name in ("objects","refs"):trusted(self.repo/name,uid,True)
@@ -78,6 +87,31 @@ class LocalGitSource:
         require(self.run(["rev-parse","--show-object-format"],32)==b"sha1\n",
                 "SHA-1 local Git repository required")
         self.ref("main")
+        if self.private:
+            # Owner pins an already-public ancestor, not an inferred or remote
+            # revision. Exclude every path changed since it, including renames
+            # and mode changes. Private commit history never leaves the server.
+            public=record["public_head"]
+            raw=self.run(["cat-file","commit",public],MAX_REPLY)
+            require(object_sha("commit",raw)==public,"public baseline identity")
+            require(self.run(["merge-base","--is-ancestor",public,record["head"]],32)==b"",
+                    "public baseline must be an ancestor")
+            raw=self.run(["diff-tree","--no-commit-id","--name-only","--no-renames",
+                          "--no-ext-diff","--no-textconv","--ignore-submodules=none",
+                          "-r","-z",public,record["head"],"--"],MAX_REPLY)
+            require(not raw or raw.endswith(b"\0"),"complete private path comparison")
+            paths=raw[:-1].split(b"\0") if raw else []
+            require(len(paths)<=MAX_ROWS,"private path count")
+            self.excluded={p.decode("utf-8") for p in paths}
+            require(len(self.excluded)==len(paths),"ambiguous private path comparison")
+
+    def inventory(self,tree):
+        # The full tree receipt remains bound to the enrolled commit. Only
+        # unchanged public regular files enter the scheduler/model inventory.
+        require(tree["sha"]==self.tree_id and tree["truncated"] is False,
+                "local inventory identity")
+        return {r["path"]:r for r in tree["tree"] if r["type"]=="blob"
+                and r["mode"]=="100644" and r["path"] not in self.excluded}
 
     def run(self,args,limit=MAX_REPLY):
         self.check()
@@ -142,7 +176,7 @@ class LocalGitSource:
             if kind=="blob":
                 require(size.isdecimal(),"local blob size")
                 n=int(size);row["size"]=n
-                if mode=="100644" and 0<n<=MAX_FILE:
+                if mode=="100644" and 0<n<=MAX_FILE and path not in self.excluded:
                     require(obj not in allowed or allowed[obj]==n,"local blob size mismatch")
                     allowed[obj]=n
             else:require(size=="-","local non-blob size")
@@ -186,7 +220,7 @@ def verify():
     source=approved()
     require(source is not None,"local Git approval missing")
     head=source.ref("main");commit=source.commit(head);tree=source.tree(commit["tree"]["sha"])
-    inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
+    inventory=source.inventory(tree)
     paths=selected(inventory)
     # Check every object from the already qualified backend selection; no
     # network or test execution. The current tree hash binds the full source.
@@ -194,6 +228,8 @@ def verify():
     require(source.ref("main")==head,"local source moved")
     print(encode({"stage":"BF","state":"local_git_source_ready","base_commit":head,
                   "tree":tree["sha"],"inventory_paths":len(inventory),
+                  "source_visibility":"private_restricted" if source.private else "public",
+                  "private_excluded_paths":len(source.excluded),
                   "verified_backend_paths":len(paths),"local_git_reads":source.local_git_reads,
                   "source_api_blob_requests":0,"verified_repairs":0,"github_writes":False,
                   "production_modified":False,"deployment_authorized":False}),flush=True)
