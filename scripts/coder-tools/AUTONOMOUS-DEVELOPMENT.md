@@ -1224,3 +1224,58 @@ need trustworthy build-time source identity and image-to-source receipts,
 including source/build-context integrity and owner-approved release provenance
 before any exact revision-specific reproduction or admission. Observe without
 guessing or retroactively claiming build provenance.
+
+### Owner-only prospective application release context preparation
+
+Current FBM app build topology supports four independent role contexts
+`backend`, `storefront`, `vendor-panel`, `admin-panel`, each with the exact
+tracked context-root `Dockerfile`. For a future **separately authorized**
+local-only build, prepare the exact owner-enrolled private source context
+instead of building an uncontrolled dirty checkout. Do not include external
+directories or infer build arguments from a live container/environment.
+
+Under the existing owner worker leases, paused timer/worker drain, private
+local Git authority and host/resource checks, the non-root owner may invoke:
+
+```sh
+python3 -B -m development_agent.release_context --owner-prepare storefront
+```
+
+One or more distinct fixed application roles are accepted. The operation
+requires an enrolled private commit and complete pinned tree. Each role
+must be a real subtree with a regular tracked Dockerfile. Preflight every
+selected subtree, including private committed differences within the role;
+refuse symlinks/gitlinks, unsafe or duplicate paths, oversized input or other
+unsupported file modes. Read only the root-controlled local Git object store,
+with external protocols, lazy fetch, hooks and replacement objects disabled.
+Create a private bounded Git tar of the subtree (384 MiB payload, 512 MiB tar,
+20,000 rows, 180-second capture deadline). No extraction, Docker calls to build,
+source execution, package download, or model. Independently check every tar
+member against the exact source tree regular-file blob SHA, size, executable
+bit and directory identity; reject omissions such as export-ignore, content
+changes such as export-subst, duplicate/unexpected members, incomplete archives
+or changed tar digest. Existing dirty/untracked files cannot enter the context.
+
+A sealed intent, tar, and context receipt live in a distinct owner-private
+`owner-release-context-v1/<private-head>/<role>/` directory under the benchmark
+root, not scheduler/model data. Receipt pins repository, private head/tree,
+context subtree, role, exact Dockerfile blob, archive digest/length, file and
+payload counts, and private-path count. Only fixed role and counts reach the
+owner journal; no private IDs or content. Do not upload, add to GitHub, export,
+reuse as model input or send a context to a remote builder. This handling of
+the complete committed subtree is exclusive to explicit owner preparation;
+the BF private-excluded path restriction remains unchanged. Owner and worker
+are the existing OS account, not a newly isolated security principal. Protect
+these local artifacts accordingly. One preparation per head/role, including
+uncertain/failed intents; preserve rather than silently retry or replace.
+
+The context receipt alone does not establish what any current deployed image
+contains. It explicitly does not authorize a build or deployment. Next
+qualify the actual local-only image build producer, using those exact context
+bytes as build input, pinned Dockerfile and an owner-approved classification of
+build arguments/dependencies (particularly storefront); bind resulting
+immutable image ID to the exact build/context/source receipt. Never capture
+argument values or credentials in public evidence, retrofit source labels or
+claim old image provenance. No build from this archive is authorized until
+that separate producer and build scope are qualified. Ordinary worker cycle
+does not invoke this tool, open its receipts or alter its evidence.
