@@ -25,7 +25,7 @@ from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
 from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection, native_controls
-from development_agent import ci_intake, backend_jest_observe as backend_observe, source_snapshot, local_git_source
+from development_agent import ci_intake, backend_jest_observe as backend_observe, source_snapshot, local_git_source, local_live_observe
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -1785,6 +1785,20 @@ def main():
                           "base_commit":head,"reason":type(exc).__name__+": "+str(exc)[:160],
                           "verified_repairs":0,"github_writes":False,"production_modified":False,
                           "deployment_authorized":False}),flush=True)
+        if private_source:
+            def current_live():
+                guard.check()
+                require(source.ref("main")==head,"local source authority changed")
+            try:
+                live_observation=local_live_observe.poll(state,private_dir,current_live)
+            except (ValueError,TypeError,OSError,subprocess.SubprocessError):
+                current_live()
+                print(encode({"stage":"BF","state":"local_live_observation_deferred",
+                              "source_provenance":"unverified","verified_repairs":0,
+                              "github_writes":False,"production_modified":False,
+                              "queue_modified":False,"deployment_authorized":False}),flush=True)
+            else:
+                if live_observation is not None:print(encode(live_observation),flush=True)
         legacy_harness=(HERE/"autonomous_test.mjs").read_bytes()
         diagnostic_harness=(HERE/"autonomous_test_diagnostics.mjs").read_bytes()
         interaction_harness=(HERE/"autonomous_test_interactions.mjs").read_bytes()

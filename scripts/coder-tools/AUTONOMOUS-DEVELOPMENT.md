@@ -1184,3 +1184,43 @@ matching public ancestor, validates both generations and their exact material,
 and otherwise defers the backend lane. Root installation of the source and test
 approvals is separate and must preserve the public rollback baseline. No changes
 to deployment or export permissions; no full-suite or autonomous repair claim.
+
+### Owner opt-in local application error indicators (unverified deployment provenance)
+
+The autonomous BF worker can optionally observe bounded local Docker log
+indicators when its owner-enrolled source authority is private-restricted.
+This is a separate read-only observation lane, not discovery admission,
+source attribution or repair. The root-owned, non-group/world-writable
+`/etc/ibis-fbm-live-observe.json` approval must have exactly schema 1,
+repository `Blackmarket-coa/free-black-market`, one Compose project name, and
+a `containers` object mapping one to four of the fixed app roles
+`backend`, `storefront`, `vendor-panel`, `admin-panel` to exact distinct approved
+container names. It is disabled when absent; verify actual Compose labels
+before the owner enrolls names. It cannot monitor a database, Redis, media,
+encrypted messaging, or other service role.
+
+Use only the local Unix Docker socket and a fixed narrow inspect template
+(no environments, mounts, or full inspect records). Require exact running
+container name, Compose project/service, immutable full container/image IDs,
+start time and restart count. Read from the exact container ID with explicit
+since/until epoch bounds for the last completed 15-minute window and tail
+200; reject container starts within that window, changed identity, unavailable
+or oversized reads. Recheck approval and source/host guard between
+observations. Existing bounded log capture and fixed indicator patterns run
+locally in memory; counts are lexical indicators, not unique incidents, a
+complete sample, or confirmed defects. No raw logging or model access,
+no arbitrary error text, no log hashes or private code/commit references.
+Private state retains only exact container/image identities, fixed categories,
+counts and sealed intent/summary. Journal summaries omit container/image
+identity and raw strings. At most one attempt per window, uncertain intents
+are not replayed; no backfill for missed windows or log replay after a failure.
+No remote metadata, queue, repository, production or deployment actions
+are authorized by this observer.
+
+The live error observer always marks source provenance unverified. Neither a
+mutable tag, live checkout HEAD, matching image ID in an unbound manifest, nor
+a passed test proves the source built into a running image. Future releases
+need trustworthy build-time source identity and image-to-source receipts,
+including source/build-context integrity and owner-approved release provenance
+before any exact revision-specific reproduction or admission. Observe without
+guessing or retroactively claiming build provenance.
