@@ -1117,3 +1117,35 @@ error-to-repair intake follows; the model cannot mutate this Git repository
 or grant itself authority. Production files and running containers are not
 the source authority. Inspect `source_authority`, `source_local_git_reads`
 and `source_api_blob_requests` in completed BF summaries.
+
+### Restricted private local source enrollment
+
+A root-owned schema 2 approval is explicitly private. It has exactly the same
+repository/head fields as schema 1, plus `public_head`, the owner-attested
+already public commit. The full private head must contain that exact public
+ancestor. The local reader verifies the ancestor's object identity and
+calculates the recursive, NUL-separated changed path set with rename detection
+disabled. Removed, renamed, added, modified and mode-changed paths are excluded
+from the worker's regular-file inventory; direct blob access cannot retrieve
+a changed-only object. Unchanged public bytes are still verified by Git object
+identity and eligible under normal scope. Tree identity remains the actual
+private head, not the public baseline. No private-path allowlist or private
+content model access is introduced by this enrollment. Confidential new or
+modified code is deferred pending separate scoped authorization/redaction.
+
+In schema 2 cycles the worker never constructs a public GitHub metadata client,
+skips remote CI poll and remote issue queue rows, and rejects attempts to resolve
+remote issue metadata. Local planning and source audit keep current scope,
+lease, review, and test gates. This does not establish a system-wide egress
+firewall, publish/export approval or private discovery adapter. Other tools
+and the independent discovery service still have their existing scopes.
+Schema 1 enrollment remains compatible for the explicitly already-public
+baseline. Never use schema 1 for unpublished history.
+
+Owner must review and qualify private history and new head, keep the canonical
+bare repo owner-controlled, and requalify any head-bound native enrollment
+before use. Keep the existing private checkout separate from any public
+publishing worktree; no private branch, tag, ancestry or artifact is eligible
+for automatic publication. Publishable changes need independent approved
+content/path and secret checks in a separately qualified export lane. The
+worker remains review-only, no deployment, merge or GitHub writes.
