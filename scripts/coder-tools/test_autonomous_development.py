@@ -4574,3 +4574,110 @@ class SourceSnapshotTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):ss.download(head,dest,Mock(),connect=connect)
             response.status=200;response.getheader.return_value="3";response.read.side_effect=[b"abc",b""]
             self.assertEqual(ss.download(head,dest,Mock(),connect=connect),(digest(b"abc"),3))
+
+
+class LocalGitSourceTests(unittest.TestCase):
+    def setUp(self):
+        import os,subprocess
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name).resolve()
+        self.work=self.root/"work";self.repo=self.root/"repo.git"
+        self.approval=self.root/"approval.json";self.uid=os.getuid()
+        def git(*args,cwd=None):
+            return subprocess.check_output(["git",*args],cwd=cwd,stderr=subprocess.DEVNULL).decode().strip()
+        self.git=git
+        git("init","-b","main",str(self.work))
+        git("config","user.name","IBIS Fixture",cwd=self.work)
+        git("config","user.email","fixture@example.invalid",cwd=self.work)
+        (self.work/"old.txt").write_text("history")
+        git("add",".",cwd=self.work);git("commit","-m","first",cwd=self.work)
+        self.old=git("rev-parse","HEAD",cwd=self.work)
+        (self.work/"old.txt").unlink()
+        (self.work/"backend").mkdir()
+        (self.work/"backend/source.ts").write_bytes(b"export const n=1\n")
+        (self.work/"backend/empty").touch()
+        (self.work/"backend/link").symlink_to("source.ts")
+        git("add","-A",cwd=self.work);git("commit","-m","second",cwd=self.work)
+        self.head=git("rev-parse","HEAD",cwd=self.work)
+        git("clone","--bare","--no-hardlinks",str(self.work),str(self.repo))
+        self.record={"schema":1,"repository":REPO,"head":self.head}
+        self.approval.write_text(json.dumps(self.record));self.approval.chmod(0o644)
+
+    def source(self):
+        from development_agent.local_git_source import approved
+        return approved(self.approval,self.repo,self.uid)
+
+    def test_local_real_git_commit_tree_blob_without_remote(self):
+        from development_agent.source_reads import SourceCooldown,ReadThrottled
+        path=self.root/"cooldown.json"
+        path.write_text(json.dumps({"until":9999999999,"status":403}));path.chmod(0o600)
+        with self.assertRaises(ReadThrottled):SourceCooldown(path).check()
+        # A real full Git repository is independent of the remote cooldown,
+        # and the local adapter never creates a remote API client.
+        source=self.source()
+        self.assertEqual(source.ref("main"),self.head)
+        commit=source.commit(self.head)
+        self.assertEqual(commit["tree"]["sha"],self.git("rev-parse","HEAD^{tree}",cwd=self.work))
+        tree=source.tree(commit["tree"]["sha"])
+        rows={x["path"]:x for x in tree["tree"]}
+        self.assertEqual(rows["backend"]["type"],"tree")
+        self.assertEqual(rows["backend/link"]["mode"],"120000")
+        sha=rows["backend/source.ts"]["sha"]
+        self.assertIsNone(source.peek_blob(sha))
+        self.assertEqual(source.blob(sha),b"export const n=1\n")
+        self.assertEqual(source.cached_blob_ids(),[sha])
+        self.assertEqual(source.peek_blob(sha),b"export const n=1\n")
+        self.assertEqual(source.local_git_reads,2)
+        self.assertEqual(source.api_blob_requests,0)
+        for bad in (rows["backend/link"]["sha"],rows["backend/empty"]["sha"],blob_sha(b"history"),"a"*40):
+            with self.assertRaisesRegex(ValueError,"outside enrolled"):source.blob(bad)
+        with self.assertRaises(ValueError):source.commit(self.old)
+        with self.assertRaises(ValueError):source.ref("other")
+        self.assertFalse((self.repo/"shallow").exists())
+
+    def test_absent_opt_in_and_invalid_approval_fail_closed(self):
+        self.approval.unlink()
+        self.assertIsNone(self.source())
+        self.approval.write_text(json.dumps({**self.record,"repository":"other/repo"}))
+        with self.assertRaisesRegex(ValueError,"approval schema"):self.source()
+        self.approval.write_text(json.dumps(self.record));self.approval.chmod(0o666)
+        with self.assertRaisesRegex(ValueError,"owner-controlled"):self.source()
+
+    def test_changed_local_main_and_approval_are_rejected(self):
+        source=self.source();commit=source.commit(self.head);source.tree(commit["tree"]["sha"])
+        self.git("--git-dir="+str(self.repo),"update-ref","refs/heads/main",self.old)
+        with self.assertRaisesRegex(ValueError,"main changed"):source.ref("main")
+        with self.assertRaisesRegex(ValueError,"main changed"):self.source()
+        self.git("--git-dir="+str(self.repo),"update-ref","refs/heads/main",self.head)
+        self.approval.write_text(json.dumps({**self.record,"head":self.old}))
+        with self.assertRaisesRegex(ValueError,"approval changed"):source.ref("main")
+
+    def test_unsafe_repository_shapes_rejected(self):
+        import os
+        for relative in ("shallow","objects/info/alternates"):
+            path=self.repo/relative;path.parent.mkdir(exist_ok=True)
+            path.write_text("bad")
+            with self.assertRaisesRegex(ValueError,"layout"):self.source()
+            path.unlink()
+        f=self.repo/"config";f.chmod(0o666)
+        with self.assertRaisesRegex(ValueError,"owner-controlled"):self.source()
+        f.chmod(0o644)
+        os.link(f,self.repo/"unsafe-hardlink")
+        with self.assertRaisesRegex(ValueError,"private and complete"):self.source()
+
+    def test_local_remote_ci_cooldown_separate_from_local_source(self):
+        from unittest.mock import Mock,patch
+        from development_agent.source_reads import ReadThrottled
+        from run_autonomous_development import poll_ci_lane
+        cooldown=Mock();cooldown.check.side_effect=ReadThrottled(999,403)
+        source=self.source()
+        with patch("run_autonomous_development.ci_intake.poll") as poll:
+            self.assertEqual(poll_ci_lane(None,None,{},None,[],None,cooldown,source),(None,None))
+            poll.assert_not_called()
+            cooldown.check.side_effect=None
+            poll.side_effect=ReadThrottled(1001,429)
+            self.assertEqual(poll_ci_lane(None,None,{},None,[],None,cooldown,source),(None,None))
+            with self.assertRaises(ReadThrottled):
+                poll_ci_lane(None,None,{},None,[],None,cooldown,None)
+        self.assertEqual(source.ref("main"),self.head)

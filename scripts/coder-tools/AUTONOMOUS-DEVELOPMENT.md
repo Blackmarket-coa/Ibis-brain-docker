@@ -1063,3 +1063,57 @@ Cycle metrics: `source_snapshot_active`, `source_snapshot_blob_hits`,
 host before claiming a performance improvement. A large or incompatible
 archive can be deferred safely; in that event the existing cache/normal API
 workflow remains available.
+
+### Owner-enrolled local-first Git source authority (BF)
+
+This is the first local-first cutover, not an automatic import of production
+files or a bidirectional sync. GitHub remains the existing default when the
+fixed approval file is absent. Reconcile the current server development
+checkouts, deployed image/source revisions and GitHub heads before enrollment;
+never overwrite an uncommitted checkout, infer source from a compiled image, or
+force-push a remote. Seed a **complete**, separate bare SHA-1 Git repository at
+`/var/lib/ibis-local-source/free-black-market.git`, owned by root, readable by
+the existing unprivileged worker, with a root-controlled parent, no symlinks,
+hardlinks, external object stores, replacements, shallow/partial clone or
+worker-write access. Reuse the current approved FBM head for this first
+cutover; do not move it to an unqualified revision. Before activating, check
+the exact repository commit/tree and run Git object integrity checks as the
+owner. Inspect free space and preserve the existing resource floors. Remote
+seeding/synchronization remains a separate explicit owner operation subject to
+the existing source cooldown; never retry another transport to evade it.
+
+With the worker drained and timer stopped, the owner installs
+`/etc/ibis-local-source.json` as a root-owned regular file, mode 0644 or
+stricter readable by the worker, with exact content:
+
+    {"schema":1,"repository":"Blackmarket-coa/free-black-market","head":"<exact approved 40-hex local main commit>"}
+
+From the reviewed worker checkout, as its existing unprivileged user, run:
+
+    python3 -B -m development_agent.local_git_source --verify
+
+This checks all selected backend paths from the qualified source-snapshot
+selection against actual local Git objects; it prints the exact tree,
+inventory count, verified backend paths and zero source API requests. It does
+not create commits, modify refs, run application tests or grant publication.
+Missing or invalid objects, approval/layout changes or a different local main
+fail closed with **no** network fallback in enrolled mode. The approved head
+does not advance automatically: the owner must reconcile and explicitly
+approve each new local main, and existing head-bound runtime/tests must be
+requalified as required. Do not auto-pull or auto-push; keep full Git history,
+backup and recovery. No auto-merge or deploy.
+
+The BF worker now reads its enrolled head, commit, tree and blobs from Git
+without an HTTP source request. GitHub issue and CI data remain separate
+read-only transports, with current-head binding and persisted cooldown.
+A throttled CI poll cannot block unrelated local-only observations; no remote
+cooldown bypass. Source navigation only considers already inspected local
+objects when looking for cached callers. Existing source snapshot and public
+source modes are retained for explicit owner recovery, not silent fallback.
+Other discovery/provisioning tools and the reviewed draft publisher are not
+changed in this stage. Separate qualification of local-authoritative changes,
+reviewed fast-forward synchronization, additional repositories, and live
+error-to-repair intake follows; the model cannot mutate this Git repository
+or grant itself authority. Production files and running containers are not
+the source authority. Inspect `source_authority`, `source_local_git_reads`
+and `source_api_blob_requests` in completed BF summaries.
