@@ -25,7 +25,7 @@ from development_agent import plan_decomposition_v2 as decomposition_v2
 from development_agent import plan_decomposition_v3 as decomposition_v3
 from development_agent import proposal_qualification as qualification
 from development_agent import runtime_graph, graph_context, graph_assertions, graph_properties, repository_replay, repository_controls, original_suite, native_runtime, helper_projection, native_controls
-from development_agent import ci_intake, backend_jest_observe as backend_observe, source_snapshot
+from development_agent import ci_intake, backend_jest_observe as backend_observe, source_snapshot, local_git_source
 from development_agent.audit_screen import screen_source, priority as screen_priority, SCREEN_BATCH, SCREEN_VERSION
 from development_agent.dependency_contracts import (imported_symbols, declaration_requests,
     validate_receipt as validate_declaration_receipt, MAX_MANIFEST)
@@ -882,6 +882,21 @@ def source_defer_event(exc,request=None):
                   "production_modified":False,"deployment_authorized":False}),flush=True)
 
 
+def poll_ci_lane(ctx,api,rows,state,audits,private_dir,cooldown,local_source):
+    if local_source is None:
+        return ci_intake.poll(ctx,api,rows,state,audits,private_dir)
+    # Do not even create a remote scan intent during an existing cooldown.
+    # A newly throttled poll keeps its existing no-replay intent.
+    try:
+        cooldown.check()
+        return ci_intake.poll(ctx,api,rows,state,audits,private_dir)
+    except ReadThrottled as exc:
+        print(encode({"stage":"BF","state":"local_source_remote_ci_deferred",
+            "retry_after_epoch":exc.until,"status":exc.status,"verified_repairs":0,
+            "github_writes":False,"production_modified":False,"deployment_authorized":False}),flush=True)
+        return None,None
+
+
 def pending_rows(rows,result_root,supported_prefixes):
     # Prioritize without fetching mutable issue bodies for unselected work.
     # Selected issues are always checked live and triaged before model calls.
@@ -1733,7 +1748,9 @@ def main():
              base/"ibis-ledger-setup.cE1ExqRG/service/sources.json",base/"owner-console/development-plans")
         discover_parent(owner.database,owner.policy,scope)
         cooldown=SourceCooldown(state/"source-cooldown.json")
-        source,api=CachedSource(PublicSource(),state/"source-cache",cooldown),PublicGitHub(cooldown)
+        local_source=local_git_source.approved()
+        source=local_source if local_source is not None else CachedSource(PublicSource(),state/"source-cache",cooldown)
+        api=PublicGitHub(cooldown)
         try:
             head=source.ref("main");commit=source.commit(head);tree=source.tree(commit["tree"]["sha"])
         except ReadThrottled as exc:
@@ -1741,7 +1758,8 @@ def main():
         require(tree["truncated"] is False and tree["sha"]==commit["tree"]["sha"],"complete pinned source tree")
         inventory={r["path"]:r for r in tree["tree"] if r["type"]=="blob" and r["mode"]=="100644"}
         try:
-            source.local_snapshot=source_snapshot.open_snapshot(state,head,tree["sha"],inventory)
+            if local_source is None:
+                source.local_snapshot=source_snapshot.open_snapshot(state,head,tree["sha"],inventory)
         except (RuntimeError,ValueError,KeyError,TypeError,OSError) as exc:
             # An invalid snapshot cannot provide source bytes. Fall back only
             # to the existing verified cache / normal cooldown-bound API.
@@ -1905,8 +1923,8 @@ def main():
                     screened_out+=1
             if not work and not active_audit and mismatch is None and native_mismatch is None and backend_mismatch is None:
                 closed={a["request"] for a,h,_,_ in screens if h["classification"]=="literal_only"}
-                ci_lead,ci_result=ci_intake.poll(ctx,api,rows,state,
-                    [a for a in audits if a["request"] not in closed],private_dir)
+                ci_lead,ci_result=poll_ci_lane(ctx,api,rows,state,
+                    [a for a in audits if a["request"] not in closed],private_dir,cooldown,local_source)
                 if ci_result is not None:print(encode(ci_result),flush=True)
                 if ci_lead is not None:
                     fallback=ci_lead
@@ -1990,9 +2008,12 @@ def main():
             source_defer_event(exc);return
         finally:model.close()
         guard.check()
+        if local_source is not None:require(source.ref("main")==head,"local source head changed")
         secs=time.monotonic()-started
         print(encode({"stage":"BF","eligible":eligible,"verified_repairs":verified,
             "source_audit_candidates":len(audits),"source_audit_attempts":audit_count,
+            "source_authority":"owner_enrolled_local_git" if local_source is not None else "github_public",
+            "source_local_git_reads":local_source.local_git_reads if local_source is not None else 0,
             "source_snapshot_active":source.local_snapshot is not None,
             "source_snapshot_blob_hits":source.snapshot_blob_hits,
             "source_api_blob_requests":source.api_blob_requests,
