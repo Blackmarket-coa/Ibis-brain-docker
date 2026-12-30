@@ -1824,8 +1824,10 @@ def main():
                 return NodeImageChecks(root,native_image,digest(selected))(snapshot)
             ctx.original_suite_test=original_check
         backend_harness=(HERE/"autonomous_original_jest.mjs").read_bytes()
+        backend_public_head=local_source.record["public_head"] if private_source else None
         try:
-            backend_approval=backend_observe.approved(head,inventory,IMAGE,backend_harness)
+            backend_approval=backend_observe.approved(head,inventory,IMAGE,backend_harness,
+                                                      public_head=backend_public_head)
         except (RuntimeError,ValueError,KeyError,TypeError,OSError,AttributeError) as exc:
             print(encode({"stage":"BF","state":"backend_original_enrollment_deferred",
                           "reason":type(exc).__name__+": "+str(exc)[:200],"verified_repairs":0,
@@ -1834,7 +1836,8 @@ def main():
         def backend_approval_check():
             guard.check()
             require(backend_approval is not None and
-                    backend_observe.approved(head,inventory,IMAGE,backend_harness)==backend_approval,
+                    backend_observe.approved(head,inventory,IMAGE,backend_harness,
+                                             public_head=backend_public_head)==backend_approval,
                     "backend owner enrollment changed")
         def backend_current():
             backend_approval_check()

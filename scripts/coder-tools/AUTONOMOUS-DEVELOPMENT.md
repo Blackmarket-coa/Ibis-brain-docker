@@ -1149,3 +1149,38 @@ publishing worktree; no private branch, tag, ancestry or artifact is eligible
 for automatic publication. Publishable changes need independent approved
 content/path and secret checks in a separately qualified export lane. The
 worker remains review-only, no deployment, merge or GitHub writes.
+
+### Owner-only private backend Jest requalification
+
+Do not change the old runtime receipt's head or copy its passing test receipt
+as evidence for another revision. For the first restricted private head,
+an owner may prepare a separate root-controlled full bare candidate at
+`/var/lib/ibis-local-source/private-candidate.git` and a schema 2 approval at
+`/var/lib/ibis-local-source/private-candidate.json`. The active source remains
+the already-public schema 1 baseline, its existing native approval remains
+installed, and the worker must be drained. Invoke as the existing non-root
+operator under the normal host and lease guards:
+`python3 -B -m development_agent.private_jest --owner-prepare`.
+
+The tool binds the prior public enrollment to the candidate's approved public
+ancestor and filtered inventory; reads exact local dependency inputs, reconstructs
+the complete previously approved lock projection, and requires byte-identical
+projected inputs, versions, and exact prior passing source/test closure. It runs
+the same unchanged original file freshly on the actual private revision under
+the existing immutable network-disabled Jest/SWC harness and image. The previous
+uncertain probe remains excluded. No dependency install or pull, GitHub transport,
+inference, authority expansion, or automatic activation. Seal fresh intent before
+execution, preserve mismatch/deferred/uncertain outcomes, and never repeat an
+attempt under the same private head. This initial adapter does not rebind further
+private generations or changed dependency inputs.
+
+After a fresh passing result, the owner may review the private proposed
+`worker-enrollment.json` under the worker state
+`owner-private-jest-v1/<private-head>/`. Schema 2 retains the complete original
+public candidate, public qualification and uncertainty record; its newly executed
+receipt is bound to the exact private head and byte-identical selected closure.
+The worker accepts this only for an explicitly enrolled schema 2 source with
+matching public ancestor, validates both generations and their exact material,
+and otherwise defers the backend lane. Root installation of the source and test
+approvals is separate and must preserve the public rollback baseline. No changes
+to deployment or export permissions; no full-suite or autonomous repair claim.
