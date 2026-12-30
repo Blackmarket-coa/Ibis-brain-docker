@@ -4997,3 +4997,121 @@ class OwnerReleaseContextTests(unittest.TestCase):
             self.assertFalse((dest/"context-receipt.json").exists())
             with self.assertRaisesRegex(ValueError,"never overwrite"):
                 rc.prepare(dest,source,head,tree,"storefront",Mock(),writer=Mock())
+
+
+class OwnerLocalCandidateTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.addCleanup(os.umask,os.umask(0o077))
+
+    def fixture(self,tmp):
+        import os
+        import subprocess
+        from development_agent import local_git_source as local
+        from development_agent import local_candidate as lane
+        from unittest.mock import Mock
+        root=Path(tmp).resolve()
+        checkout=root/"checkout";checkout.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(checkout),*args],
+                                           stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-b","main")
+        git("config","user.name","Synthetic Test")
+        git("config","user.email","fixture@localhost")
+        src=checkout/"backend"/"src";src.mkdir(parents=True)
+        path="backend/src/amount.ts"
+        before=b"export function amount(x: number) { return x; }\n"
+        (checkout/path).write_bytes(before)
+        private=src/"local-config.ts"
+        private.write_text("export const fixture = 'public';\n")
+        git("add","--all");git("commit","-m","Synthetic public baseline")
+        public=git("rev-parse","HEAD")
+        private.write_text("export const fixture = 'owner-only-synthetic-sentinel';\n")
+        git("add","--all");git("commit","-m","Synthetic private baseline")
+        head=git("rev-parse","HEAD")
+        (checkout/path).write_text("dirty bytes must not enter draft")
+        repo=root/"source.git"
+        subprocess.run(["git","clone","--bare","--no-local",str(checkout),str(repo)],
+                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        source=local.LocalGitSource(repo,{"schema":2,"repository":REPO,"head":head,"public_head":public},
+                                    Mock(),uid=os.getuid())
+        tree=source.tree(source.commit(head)["tree"]["sha"])
+        inventory=source.inventory(tree)
+        candidate=before.replace(b"return x;",b"return Math.abs(x);")
+        request="ibis-discovery-"+"a"*64
+        state=root/"state";state.mkdir()
+        task=state/(request+"-"+head+"-bf1");task.mkdir()
+        attempt=task/"attempt-1";attempt.mkdir()
+        def response(obj):
+            return encode({"choices":[{"finish_reason":"stop",
+                           "message":{"content":encode(obj)}}]}).encode()
+        spec=AutonomousTests().spec()
+        tests=encode({**spec,"path":path}).encode()
+        baseline={"hashes":{"A":digest(before),"B":digest(tests)},
+                  "surface":["amount"],"checks":{"negative":False,"zero":True,"positive":True}}
+        result={"hashes":{"A":digest(candidate),"B":digest(tests)},
+                "surface":["amount"],"checks":{"negative":True,"zero":True,"positive":True}}
+        plan={"request":request,"base_commit":head,"path":path,"source_sha256":digest(before),
+              "blob":blob_sha(before),"test_sha256":digest(tests),"baseline":baseline}
+        patch=response({"edits":[{"old":"return x;","new":"return Math.abs(x);"}]})
+        approval=response({"approve":True,"reason":"synthetic fixture"})
+        for file,data in ((task/"plan.json",encode(plan).encode()),(task/"tests.json",tests),
+                          (task/"baseline.ts",before),(task/"test-review.response.json",approval),
+                          (attempt/"artifact.ts",candidate),(attempt/"settlement-response.json",patch),
+                          (attempt/"test-result.json",encode(result).encode()),(attempt/"review.response.json",approval),
+                          (attempt/"grade.json",encode({"pass":True,"candidate_sha256":digest(candidate),
+                            "response_sha256":digest(patch),"binding":{"attempt":1}}).encode())):
+            file.write_bytes(data)
+        import base64
+        review=Mock()
+        review.snapshot.return_value=({"request":request,"owner_status":"awaiting_review",
+            "scheduler_initialized":True,"deployment_authorized":False,"tasks":{"A":{"state":"verified","attempts":1}},
+            "publication_index":{path:digest(candidate)}},{path:digest(before)})
+        review.artifact.return_value={"request":request,"path":path,"sha256":digest(candidate),
+                "content_base64":base64.b64encode(candidate).decode(),"deployment_authorized":False}
+        return lane,source,head,tree,inventory,state,task,request,review,candidate,checkout
+
+    def test_seed_owner_review_and_actual_local_commit(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            lane,source,head,tree,inv,state,task,request,review,candidate,checkout=self.fixture(tmp)
+            root=Path(tmp)/"drafts";current=Mock()
+            lane.prepare(root,source,head,tree,current)
+            repo=lane.store_check(root,source,head,tree,current)
+            approved,raw=lane.evidence(state,source,head,inv,request,review)
+            self.assertEqual(candidate,raw)
+            receipt=lane.commit_draft(root,repo,head,approved,raw,current)
+            self.assertEqual(lane.git(repo,["cat-file","blob",receipt["local_commit"]+":"+approved["path"]]),candidate)
+            self.assertIn(b"owner-only-synthetic-sentinel",
+                lane.git(repo,["cat-file","blob",receipt["local_commit"]+":backend/src/local-config.ts"]))
+            self.assertEqual(lane.git(repo,["remote"]),b"")
+            self.assertEqual(source.ref("main"),head)
+            self.assertEqual((checkout/approved["path"]).read_text(),"dirty bytes must not enter draft")
+            self.assertFalse(receipt["github_writes"])
+            with self.assertRaisesRegex(ValueError,"never overwrite"):
+                lane.commit_draft(root,repo,head,approved,raw,current)
+            with self.assertRaisesRegex(ValueError,"never overwrite"):
+                lane.prepare(root,source,head,tree,current)
+
+    def test_reject_stale_private_unverified_and_remote(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            lane,source,head,tree,inv,state,task,request,review,candidate,checkout=self.fixture(tmp)
+            root=Path(tmp)/"drafts";current=Mock()
+            lane.prepare(root,source,head,tree,current)
+            repo=lane.store_check(root,source,head,tree,current)
+            approved,raw=lane.evidence(state,source,head,inv,request,review)
+            with self.assertRaises(ValueError):
+                lane.commit_draft(root,repo,head,{**approved,"base_commit":"f"*40},raw,current)
+            with self.assertRaises(ValueError):
+                lane.commit_draft(root,repo,head,approved,b"changed",current)
+            status,bases=review.snapshot.return_value
+            review.snapshot.return_value=({**status,"owner_status":"queued"},bases)
+            with self.assertRaises(ValueError):lane.evidence(state,source,head,inv,request,review)
+            review.snapshot.return_value=status,bases
+            plan=json.loads((task/"plan.json").read_bytes())
+            (task/"plan.json").write_text(encode({**plan,"path":"backend/src/local-config.ts"}))
+            with self.assertRaises(ValueError):lane.evidence(state,source,head,inv,request,review)
+            lane.git(repo,["config","--local","remote.origin.url","https://example.invalid/never"])
+            with self.assertRaises(ValueError):lane.store_check(root,source,head,tree,current)
+            self.assertEqual(lane.git(repo,["for-each-ref","--format=%(refname)"]),b"refs/heads/main\n")
