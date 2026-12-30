@@ -1279,3 +1279,66 @@ argument values or credentials in public evidence, retrofit source labels or
 claim old image provenance. No build from this archive is authorized until
 that separate producer and build scope are qualified. Ordinary worker cycle
 does not invoke this tool, open its receipts or alter its evidence.
+
+### Owner-only local Git draft commits
+
+The local source authority remains read-only. Under the existing owner
+worker leases and normal host guard, with the worker drained, prepare a
+separate private, **bare** Git candidate repository:
+
+```sh
+python3 -B -m development_agent.local_candidate --owner-prepare
+```
+
+This seeds only the exact enrolled private main commit and ancestors into
+`owner-local-candidate-v1/<private-head>/candidate.git`. It has no origin,
+no configured network transport, no checkout, and no links or alternate
+object store. Hooks, global Git config, lazy fetch, replacement objects,
+and external protocols are disabled by the command. The exact base,
+tree, complete object-store layout and private exclusions are rechecked.
+An intent and receipt bind the isolated store. The seed uses a 2 GiB
+source-object bound and an exact disk reserve above the existing 48 GiB
+host floor. Existing live checkout, local authority and Github are
+untouched. If an intent exists without a receipt, preserve it for owner
+diagnosis rather than silently replacing or retrying it.
+
+For a real single-file BF repair already **awaiting owner review**, inspect
+the existing authenticated review and obtain the hash-bound preview:
+
+```sh
+python3 -B -m development_agent.local_candidate --owner-preview "$request"
+```
+
+After reviewing the actual artifact and approving that exact change, the
+owner may supply the two preview digests:
+
+```sh
+python3 -B -m development_agent.local_candidate --owner-commit "$request" "$plan_sha256" "$artifact_sha256"
+```
+
+The command accepts only existing BF request IDs at the enrolled head,
+unexcluded eligible regular source files, the sealed red and preservation
+checks, positive candidate checks and reviewed author response, and the
+matching verified owner DB outbox. It does not expand scope to new files,
+private exclusions, dependencies, tests, protected source, qualifications,
+or arbitrary patches. Existing BF settlement is still responsible for
+native and repository preservation gates; this handoff rebinds the
+positive test/review evidence rather than running a new full test suite.
+An explicit hash-bound owner action is required.
+
+Git plumbing uses a temporary index to construct one exact file change
+from the private base commit. Independently compare the resulting commit
+parent, tree difference, file mode, and blob bytes before creating a fresh
+local `drafts/<request>` branch using a compare-and-create ref update.
+Never update main or overwrite a draft. Private receipts retain the exact
+commit/ref and approval bindings; normal journal output is sanitized.
+A commit here is neither a new verified repair nor integration or release
+approval. The draft's private ancestry must **never** be pushed or exported
+to GitHub. A future promotion and public-only export need separate owner
+review and exact scope gates.
+
+The owner and worker still use the same OS account. No new OS-level
+security principal was created; this is a separate repository and
+controlled tool, not adversarial filesystem isolation. Neither the BF
+scheduler nor model is given this repository or its private content, and
+no ordinary worker cycle calls the owner-only commit tool.
