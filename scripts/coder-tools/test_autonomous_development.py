@@ -4731,3 +4731,73 @@ class LocalGitSourceTests(unittest.TestCase):
               "b":{"instruction":prefixes[1]+"bar","status":"paused","admitted":0}}
         self.assertEqual([r[1] for r in pending_rows(rows,lambda k:self.root/k,prefixes,private=True)],["b"])
         self.assertEqual([r[1] for r in pending_rows(rows,lambda k:self.root/k,prefixes)],["b","a"])
+
+
+class PrivateJestRequalificationTests(unittest.TestCase):
+    def fixture(self):
+        import copy
+        from development_agent import private_jest as p
+        from run_staged_fbm import IMAGE
+        ctx,prior,harness,fetch,_,receipt=BackendJestObservationTests().fixture()
+        projected=(b"manifest",b"lock",b"workspace")
+        prior=copy.deepcopy(prior)
+        for key,raw in zip(("projected_manifest_sha256","projected_lock_sha256","workspace_sha256"),projected):
+            prior["candidate"][key]=digest(raw)
+        return p,ctx,prior,harness,fetch,receipt,IMAGE,projected
+
+    def test_private_requalification_reuses_only_exact_immutable_inputs(self):
+        import copy
+        from unittest.mock import Mock,patch
+        p,ctx,prior,harness,fetch,receipt,image,projected=self.fixture()
+        head="b"*40
+        old=copy.deepcopy(prior)
+        fresh={**prior["qualification"]["pack"],"head":head}
+        from development_agent.fedora import load
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            run=Mock(return_value=receipt(fresh,"suite_passed",[True]))
+            with patch.object(p.lock,"inputs",return_value=(b"a",b"b",b"c")),patch.object(
+                    p.lock,"projection",return_value=(*projected,prior["candidate"]["versions"],{})):
+                value=p.prepare(root,prior,ctx.head,head,ctx.inventory,fetch,image,harness,Mock(),run)
+                self.assertEqual(prior,old)
+                self.assertEqual(value["candidate"],old["candidate"])
+                self.assertEqual(value["prior_qualification"],old["qualification"])
+                self.assertEqual(value["uncertain"],old["uncertain"])
+                self.assertEqual(load(root/"worker-enrollment.json"),value)
+                run.assert_called_once()
+                with self.assertRaisesRegex(ValueError,"never repeat"):
+                    p.prepare(root,prior,ctx.head,head,ctx.inventory,fetch,image,harness,Mock(),run)
+                run.assert_called_once()
+            validate=lambda v,**kwargs:p.observe.validate_enrollment(v,head,ctx.inventory,image,harness,**kwargs)
+            self.assertEqual(validate(value,public_head=ctx.head),value)
+            with self.assertRaisesRegex(ValueError,"authority"):validate(value)
+            for change in ("old_receipt","candidate","uncertain","prior","private_pack"):
+                bad=copy.deepcopy(value)
+                if change=="old_receipt":bad["qualification"]["receipt"]=old["qualification"]["receipt"]
+                elif change=="candidate":bad["candidate"]["head"]=head
+                elif change=="uncertain":bad["uncertain"][0]["intent"]["sha256"]="0"*64
+                elif change=="prior":bad["prior_qualification"]["receipt"]["cases"][0]["passed"]=False
+                else:bad["qualification"]["pack"]["files"].clear()
+                with self.assertRaises((ValueError,RuntimeError)):validate(bad,public_head=ctx.head)
+
+    def test_projection_drift_or_mismatch_never_enrolls(self):
+        from unittest.mock import Mock,patch
+        p,ctx,prior,harness,fetch,receipt,image,projected=self.fixture()
+        head="b"*40;fresh={**prior["qualification"]["pack"],"head":head}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            run=Mock(return_value=receipt(fresh,"suite_mismatch",[False]))
+            with patch.object(p.lock,"inputs",return_value=(b"a",b"b",b"c")),patch.object(
+                    p.lock,"projection",return_value=(b"different",*projected[1:],prior["candidate"]["versions"],{})):
+                with self.assertRaisesRegex(ValueError,"projection changed"):
+                    p.prepare(root,prior,ctx.head,head,ctx.inventory,fetch,image,harness,Mock(),run)
+                run.assert_not_called()
+            with patch.object(p.lock,"inputs",return_value=(b"a",b"b",b"c")),patch.object(
+                    p.lock,"projection",return_value=(*projected,prior["candidate"]["versions"],{})):
+                with self.assertRaisesRegex(ValueError,"suite did not pass"):
+                    p.prepare(root,prior,ctx.head,head,ctx.inventory,fetch,image,harness,Mock(),run)
+                self.assertTrue((root/"receipt.json").exists())
+                self.assertFalse((root/"worker-enrollment.json").exists())
+                with self.assertRaisesRegex(ValueError,"never repeat"):
+                    p.prepare(root,prior,ctx.head,head,ctx.inventory,fetch,image,harness,Mock(),run)
+                run.assert_called_once()

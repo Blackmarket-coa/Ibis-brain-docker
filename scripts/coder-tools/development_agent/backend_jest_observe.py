@@ -31,8 +31,28 @@ def proof_pack(pack,intent,head,inventory,versions,harness,image):
     return raw
 
 
-def validate_enrollment(value,head,inventory,base_image,harness):
-    require(type(value) is dict and set(value)=={"schema","candidate","qualification","uncertain"}
+def validate_enrollment(value,head,inventory,base_image,harness,*,public_head=None):
+    require(type(value) is dict and type(value.get("schema")) is int,"backend enrollment schema")
+    if value["schema"]==2:
+        # Reuse only the immutable prior runtime candidate and its original
+        # public qualification. A new actual suite receipt must bind the exact
+        # private head and the byte-identical previously tested closure.
+        require(set(value)=={"schema","candidate","qualification","uncertain","prior_qualification"}
+                and type(public_head) is str and public_head!=head
+                and value["candidate"]["head"]==public_head,"private backend enrollment authority")
+        prior={"schema":1,"candidate":value["candidate"],"qualification":value["prior_qualification"],
+               "uncertain":value["uncertain"]}
+        validate_enrollment(prior,public_head,inventory,base_image,harness)
+        image=value["candidate"]["image"];proof=value["qualification"]
+        require(type(proof) is dict and set(proof)=={"pack","intent","receipt"}
+                and proof["pack"]=={**prior["qualification"]["pack"],"head":head},
+                "private backend qualification inputs changed")
+        raw=proof_pack(proof["pack"],proof["intent"],head,inventory,value["candidate"]["versions"],harness,image)
+        result=original.validate_receipt(proof["receipt"],raw,proof["pack"])
+        require(result["state"]=="suite_passed" and result["cases"]
+                and safe_sources(proof["pack"]),"fresh private backend qualification required")
+        return value
+    require(set(value)=={"schema","candidate","qualification","uncertain"}
             and value["schema"]==SCHEMA,"backend enrollment schema")
     candidate=value["candidate"]
     image=jest.validate_record(candidate,inventory,base_image,harness)
@@ -54,13 +74,13 @@ def validate_enrollment(value,head,inventory,base_image,harness):
     return value
 
 
-def approved(head,inventory,base_image,harness,path=APPROVAL):
+def approved(head,inventory,base_image,harness,path=APPROVAL,*,public_head=None):
     path=Path(path)
     if not path.exists() and not path.is_symlink():return None
     s=path.lstat()
     require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_mode&0o022==0
             and path.resolve()==path and s.st_size<=2**20,"root-owned backend enrollment required")
-    return validate_enrollment(load(path),head,inventory,base_image,harness)
+    return validate_enrollment(load(path),head,inventory,base_image,harness,public_head=public_head)
 
 
 def excluded_paths(value):
