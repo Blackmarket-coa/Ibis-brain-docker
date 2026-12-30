@@ -4801,3 +4801,100 @@ class PrivateJestRequalificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"never repeat"):
                     p.prepare(root,prior,ctx.head,head,ctx.inventory,fetch,image,harness,Mock(),run)
                 run.assert_called_once()
+
+
+class LocalLiveObservationTests(unittest.TestCase):
+    def setUp(self):
+        from development_agent import local_live_observe as live
+        self.live = live
+        self.approval = {"schema": 1, "repository": REPO, "project": "fixture-project",
+                         "containers": {"backend": "fixture-app-1", "storefront": "fixture-shop-1"}}
+        self.cid = "a"*64
+        self.image = "sha256:"+"b"*64
+
+    def metadata(self, role, name, **kwargs):
+        fields = [self.cid, self.image, "/"+name, True, "1970-01-01T00:00:00Z", 0,
+                  self.approval["project"], role]
+        for index, value in kwargs.items():
+            fields[int(index[1:])] = value
+        return ("\t".join(json.dumps(x) for x in fields)+"\n").encode()
+
+    def test_live_scope_and_approval_fail_closed(self):
+        import os
+        from unittest.mock import Mock
+        live = self.live
+        for change in ({"containers": {"database": "fixture-db"}}, {"project": ".."},
+                       {"containers": {"backend": "--privileged"}}, {"schema": True},
+                       {"containers": {"backend": "a", "storefront": "a"}}, {"secret": "x"}):
+            with self.assertRaises(ValueError):
+                live.validate_approval({**self.approval, **change})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            config = root/"approval.json"
+            self.assertIsNone(live.approved(config, os.getuid()))
+            config.write_text(json.dumps(self.approval));config.chmod(0o600)
+            self.assertEqual(live.approved(config, os.getuid()), self.approval)
+            config.chmod(0o666)
+            with self.assertRaises(ValueError):live.approved(config, os.getuid())
+            config.unlink();config.symlink_to(root/"missing")
+            with self.assertRaises(ValueError):live.approved(config, os.getuid())
+            reader = Mock()
+            self.assertIsNone(live.poll(root,Mock(),Mock(),approval_reader=lambda:None,reader=reader,now=1800))
+            reader.assert_not_called()
+
+    def test_live_exact_identity_counts_private_receipt_and_no_repeat(self):
+        from unittest.mock import Mock
+        from development_agent.fedora import load
+        live = self.live
+        sentinel = b"private-fixture-secret-not-for-output"
+        def reader(command):
+            self.assertEqual(command[:3], list(live.DOCKER))
+            if command[3]=="inspect":
+                name=command[-1]
+                role=next(r for r,n in self.approval["containers"].items() if n==name)
+                return self.metadata(role,name)
+            self.assertEqual(command, [*live.DOCKER,"logs","--since","900","--until","1800",
+                                       "--tail","200",self.cid])
+            return b"level=error "+sentinel+b"\nHTTP/1.1 503 "+sentinel+b"\n"
+        reader = Mock(side_effect=reader)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            mkdir=lambda p:p.mkdir(exist_ok=True)
+            result=live.poll(root,mkdir,Mock(),approval_reader=lambda:self.approval,reader=reader,now=1810)
+            self.assertEqual(result["source_provenance"],"unverified")
+            self.assertFalse(result["repair_authorized"])
+            self.assertFalse(result["sample_is_complete"])
+            for row in result["observations"]:
+                self.assertEqual(row["indicators"],{"error":1,"http-5xx":1})
+                self.assertEqual(row["sample_lines"],2)
+            self.assertEqual(reader.call_count,6)
+            receipt=load(root/live.DIRECTORY/"1800"/"summary.json")
+            self.assertEqual(receipt["observations"][0]["image"],self.image)
+            self.assertNotIn(self.image,encode(result))
+            self.assertNotIn(self.cid,encode(result))
+            for p in root.rglob("*.json"):self.assertNotIn(sentinel,p.read_bytes())
+            self.assertIsNone(live.poll(root,mkdir,Mock(),approval_reader=lambda:self.approval,reader=reader,now=1890))
+            self.assertEqual(reader.call_count,6)
+
+    def test_live_replaced_container_rejected_and_raw_failure_not_retained(self):
+        from unittest.mock import Mock
+        live=self.live
+        record={**self.approval,"containers":{"backend":"fixture-app-1"}}
+        original=self.metadata("backend","fixture-app-1")
+        changed=self.metadata("backend","fixture-app-1",i1="sha256:"+"c"*64)
+        for before, logs, after, calls in (
+                (original,b"level=error secret-fixture",changed,3),
+                (self.metadata("backend","fixture-app-1",i7="database"),b"",original,1),
+                (self.metadata("backend","fixture-app-1",i4="1970-01-01T00:25:00Z"),b"",original,1),
+                (original,b"x"*(live.MAX_LOG+1),original,2)):
+            reader=Mock(side_effect=[before,logs,after])
+            self.assertEqual(live.observe(record,1800,Mock(),reader),[{"role":"backend","state":"deferred"}])
+            self.assertEqual(reader.call_count,calls)
+        from development_agent.fedora import seal
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);mkdir=lambda p:p.mkdir(exist_ok=True)
+            path=root/live.DIRECTORY/"1800";path.mkdir(parents=True)
+            seal(path/"intent.json",{"uncertain":True})
+            reader=Mock()
+            self.assertIsNone(live.poll(root,mkdir,Mock(),approval_reader=lambda:record,reader=reader,now=1810))
+            reader.assert_not_called()
