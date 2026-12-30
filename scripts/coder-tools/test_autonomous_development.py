@@ -4898,3 +4898,102 @@ class LocalLiveObservationTests(unittest.TestCase):
             reader=Mock()
             self.assertIsNone(live.poll(root,mkdir,Mock(),approval_reader=lambda:record,reader=reader,now=1810))
             reader.assert_not_called()
+
+
+class OwnerReleaseContextTests(unittest.TestCase):
+    def fixture(self, tmp):
+        import os
+        import subprocess
+        from development_agent import local_git_source as local
+        from development_agent import release_context as rc
+        from unittest.mock import Mock
+        root=Path(tmp).resolve()
+        checkout=root/"checkout"
+        checkout.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(checkout),*args],
+                                           stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-b","main")
+        git("config","user.name","Synthetic Test")
+        git("config","user.email","fixture@localhost")
+        (checkout/"storefront").mkdir()
+        (checkout/"storefront"/"Dockerfile").write_text("FROM scratch\n")
+        (checkout/"storefront"/"src").mkdir()
+        f=checkout/"storefront"/"src"/"private-config.ts"
+        f.write_text("export const fixture = 'public';\n")
+        (checkout/"storefront"/"src"/"empty").write_bytes(b"")
+        exe=checkout/"storefront"/"start.sh"
+        exe.write_text("#!/bin/sh\nexit 0\n");exe.chmod(0o755)
+        git("add","--all");git("commit","-m","Synthetic public baseline")
+        public=git("rev-parse","HEAD")
+        f.write_text("export const fixture = 'owner-only-synthetic-sentinel';\n")
+        git("add","--all");git("commit","-m","Synthetic private difference")
+        head=git("rev-parse","HEAD")
+        f.write_text("uncommitted synthetic bytes that must never enter context")
+        (checkout/"storefront"/"untracked-fixture").write_text("never archive")
+        repo=root/"source.git"
+        subprocess.run(["git","clone","--bare","--no-local",str(checkout),str(repo)],
+                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        source=local.LocalGitSource(repo,{"schema":2,"repository":REPO,"head":head,"public_head":public},
+                                    Mock(),uid=os.getuid())
+        tree=source.tree(source.commit(head)["tree"]["sha"])
+        return rc,source,head,tree
+
+    def test_local_private_release_context_exact_committed_subtree(self):
+        import tarfile
+        from unittest.mock import Mock
+        from development_agent.fedora import load
+        with tempfile.TemporaryDirectory() as tmp:
+            rc,source,head,tree=self.fixture(tmp)
+            dest=Path(tmp)/"context";dest.mkdir(mode=0o700)
+            self.assertNotIn("storefront/src/private-config.ts",source.inventory(tree))
+            record=rc.prepare(dest,source,head,tree,"storefront",Mock())
+            self.assertEqual(record["private_context_paths"],1)
+            self.assertFalse(record["build_authorized"])
+            self.assertEqual(record["files"],4)
+            self.assertEqual(load(dest/"context-receipt.json"),record)
+            with tarfile.open(dest/"context.tar") as tar:
+                self.assertNotIn("untracked-fixture",tar.getnames())
+                f=tar.extractfile("src/private-config.ts")
+                self.assertIsNotNone(f)
+                self.assertIn(b"owner-only-synthetic-sentinel",f.read())
+                self.assertTrue(tar.getmember("start.sh").mode & 0o111)
+            self.assertNotIn("owner-only-synthetic-sentinel",encode(record))
+            with self.assertRaisesRegex(ValueError,"never overwrite"):
+                rc.prepare(dest,source,head,tree,"storefront",Mock())
+            subtree,rows,_=rc.context_rows(tree,"storefront")
+            self.assertEqual(record["context_tree"],subtree)
+            with (dest/"context.tar").open("ab") as f:f.write(b"tampered")
+            with self.assertRaisesRegex(ValueError,"archive changed"):
+                rc.verify_archive(dest/"context.tar",rows,(record["context_sha256"],record["context_bytes"]))
+
+    def test_owner_context_refuses_unsupported_or_incomplete_archive(self):
+        import copy
+        import hashlib
+        import io
+        import tarfile
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            rc,source,head,tree=self.fixture(tmp)
+            for path,mode,kind in (("storefront/link","120000","blob"),
+                                   ("storefront/submodule","160000","commit"),
+                                   ("storefront/../outside","100644","blob")):
+                bad=copy.deepcopy(tree)
+                bad["tree"].append({"path":path,"mode":mode,"type":kind,"sha":"a"*40,"size":4})
+                with self.assertRaises(ValueError):rc.context_rows(bad,"storefront")
+            with self.assertRaises(ValueError):rc.context_rows(tree,"database")
+            dest=Path(tmp)/"invalid";dest.mkdir(mode=0o700)
+            def writer(source,subtree,path,current):
+                with tarfile.open(path,"w") as tar:
+                    data=b"FROM scratch\n"
+                    member=tarfile.TarInfo("Dockerfile");member.size=len(data)
+                    tar.addfile(member,io.BytesIO(data))
+                path.chmod(0o600)
+                raw=path.read_bytes()
+                return hashlib.sha256(raw).hexdigest(),len(raw)
+            with self.assertRaisesRegex(ValueError,"incomplete"):
+                rc.prepare(dest,source,head,tree,"storefront",Mock(),writer=writer)
+            self.assertTrue((dest/"intent.json").exists())
+            self.assertFalse((dest/"context-receipt.json").exists())
+            with self.assertRaisesRegex(ValueError,"never overwrite"):
+                rc.prepare(dest,source,head,tree,"storefront",Mock(),writer=Mock())
